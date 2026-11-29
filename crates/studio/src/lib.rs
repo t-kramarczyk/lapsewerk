@@ -2276,7 +2276,8 @@ pub fn render(
 ) -> Result<PathBuf, String> {
     let photos: Vec<PathBuf> = seq.frames().iter().map(|f| f.path.clone()).collect();
     check_target(&photos, &c.render.out, c.render.sequence)?;
-    let light = c.render.sharpen_night.map(|_| light_shares(&a.scene));
+    // The light along the series: for sharpening that follows it and for the base look's night.
+    let light = (c.render.sharpen_night.is_some() || c.render.base_look).then(|| light_shares(&a.scene));
     // Sharpened the same by day and night through a change into night: the app fades it out.
     if c.render.sharpen > 0.0 && c.render.sharpen_night.is_none() && a.day_to_night() {
         rep.note("note:          a series between day and night, sharpened the same throughout: --sharpen-night 0.1 weakens it towards the night, as the app does");

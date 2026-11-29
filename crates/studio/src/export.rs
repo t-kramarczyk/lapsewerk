@@ -74,6 +74,16 @@ pub fn render(
         return Err("frame 0 rendered empty".into());
     }
     let (box_w, box_h) = work_box(args, mw, mh, motion.is_some());
+    // Stabilizing by whole pixels keeps the sharpness the same in every frame, but leaves up to half
+    // a pixel of each jolt. In a smaller video that half pixel is a visible share of the picture
+    // (a tripod bumped by wind jumps for one frame): below 2160 px on the long side the crop moves by
+    // the exact amount by itself, as --subpixel does.
+    let fine = motion.is_some() && (args.subpixel || v.width.max(v.height) < FINE_BELOW);
+    if fine && !args.subpixel {
+        rep.note(&format!(
+            "stabilize:     shifted by fractions of a pixel (the video is under {FINE_BELOW} px on its long side, where a whole-pixel step would leave half a pixel of each jolt)"
+        ));
+    }
     // What each frame is worked at (the photo's shape around the video's): within what fits in
     // memory, or refused here rather than ended by the system halfway.
     if box_w.saturating_mul(box_h) > 120_000_000 {
@@ -504,6 +514,14 @@ pub fn render(
                     if let (Some(grid), Some(stops)) = (args.regional, regional.and_then(|r| r.get(i))) {
                         lapsewerk_core::regional::apply_srgb16(&mut rgb, w, h, grid, stops);
                     }
+                    // The base look's night: deeper dark tones the further a day-to-night series is
+                    // into the night (SDR; an HDR delivery keeps its own blacks).
+                    if args.base_look
+                        && hdr_peak.is_none()
+                        && let Some(&l) = light.and_then(|l| l.get(i))
+                    {
+                        lapsewerk_core::blacks::deepen(&mut rgb, lapsewerk_core::blacks::night_share(l));
+                    }
                     if w < v.width || h < v.height {
                         Err(format!(
                             "frame {} renders {w}×{h}, smaller than the {}×{} video",
@@ -544,7 +562,7 @@ pub fn render(
                             });
                             // Sub-pixel (asked for): the exact shift, resampled 1:1 (Lanczos). Steadier,
                             // at the cost of a slightly softer picture that varies a little frame to frame.
-                            let sub = shake.filter(|_| args.subpixel).map(|(dx, dy)| {
+                            let sub = shake.filter(|_| fine).map(|(dx, dy)| {
                                 let win = lapsewerk_core::framing::Window {
                                     left: (left as f64 - dx).clamp(0.0, (w - v.width) as f64),
                                     top: (top as f64 - dy).clamp(0.0, (h - v.height) as f64),
@@ -555,7 +573,7 @@ pub fn render(
                                     .and_then(|data| Image16::new(v.width, v.height, data))
                                     .ok_or_else(|| format!("frame {}: cannot shift the crop", i + 1))
                             });
-                            if let Some((dx, dy)) = shake.filter(|_| !args.subpixel) {
+                            if let Some((dx, dy)) = shake.filter(|_| !fine) {
                                 left = left
                                     .saturating_add_signed(-(dx.round() as isize))
                                     .min(w - v.width);
@@ -1627,6 +1645,9 @@ fn crop(
 
 /// The size each frame is rendered at for `args` from photos of `mw × mh` (any scale): the
 /// photo's shape around the video's, with room for stabilizing (`moves`) and a camera move.
+/// Videos smaller than this on their long side are stabilized by fractions of a pixel by themselves.
+pub const FINE_BELOW: usize = 2160;
+
 fn work_box(args: &RenderArgs, mw: usize, mh: usize, moves: bool) -> (usize, usize) {
     let v = args.video;
     // Fit the frame to the side that limits it, with a margin (8 px + 0.5 %): the render's size is

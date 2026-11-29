@@ -185,7 +185,9 @@ zu dunkler Tag auf Tageshelligkeit, eine Sternennacht so, dass der Himmel dunkel
 gilt dabei nur, was laut Belichtung (EXIF) bei Tageslicht entstand: eine hell belichtete, beleuchtete Nacht (Platz,
 Lichtshow im Dunst) wird nicht wie ein Tag angehoben. In der App schaltet „Zu dunkle Serie automatisch aufhellen“
 (Schritt 4) das ab.
-`--base-look` gibt unbearbeiteten Serien einen Grund-Look: Tiefen auf, Lichter gehalten.
+`--base-look` gibt unbearbeiteten Serien einen Grund-Look: Tiefen auf, Lichter gehalten. Vom Tag in die Nacht werden
+die dunklen Töne in der dunkleren Hälfte des Lichtwechsels tiefer, damit die Nacht dunkel und klar bleibt statt grau;
+die Farben bleiben dabei, wie sie sind (alle drei Kanäle um denselben Faktor).
 Beides macht die App von selbst, solange du keinen Keyframe bearbeitet hast; mit bearbeiteten Keyframes (auch aus
 einem anderen Raw-Programm) lässt die Kommandozeile den Grund-Look weg und sagt es.
 
@@ -233,7 +235,7 @@ erkennt das vor dem Rendern: Die Spuren bleiben dann zusätzlich innerhalb von `
 Spur kommt nur, was deutlich über dem Himmel steht und im Bild davor nah dabei schon ähnlich hell war: das Rauschen
 hebt den Himmel nicht an, und Flugzeuge oder Scheinwerfer, die von Bild zu Bild weit springen, ziehen keine Striche.
 
-**Verwackelt, z. B. bei Wind:** `--stabilize`. Das Bild wird 4 % größer gerendert und gegen das Wackeln verschoben.
+**Verwackelt, z. B. bei Wind:** `--stabilize`. Das Bild wird 4 % größer gerendert und gegen das Wackeln verschoben. Bei Videos unter 2160 px an der langen Seite verschiebt Lapsewerk dabei von selbst um Bruchteile eines Pixels, damit kein halber Pixel Ruck stehen bleibt.
 
 **Sensorstaub (dunkle Flecken im Himmel):** `--dust`. Die App sucht auch bei ausgeschaltetem Schalter einmal danach und meldet gefundene Flecken schon in Schritt 2 unter „Hinweise“ und wieder unter der Vorschau (mit „Einschalten“).
 
@@ -365,7 +367,7 @@ ausrichten.
 | `--from-project` | die Einstellungen der App für diesen Ordner (weitere Optionen gelten zusätzlich) |
 | `--fit-orientation` | mit `--size`: bei Hochkant-Bildern die Größe hochkant drehen |
 | `--replace-frames 13,20` | diese Bilder durch ihre Nachbarn ersetzen (wie von Hand in der App markiert) |
-| `--subpixel` | mit `--stabilize`: um Bruchteile eines Pixels verschieben (ruhiger, minimal weicher) |
+| `--subpixel` | mit `--stabilize`: um Bruchteile eines Pixels verschieben (ruhiger, minimal weicher); unter 2160 px an der langen Seite von selbst |
 | `--fps 25` | Bildrate (auch 29.97, 30000/1001) |
 | `--codec …` | prores422hq (Standard), prores422, prores4444, hevc |
 | `--transfer srgb\|rec709` | Kennlinie: rec709 = Sendemaster (Gamma 2,4, Standard bei ProRes), srgb = Web und Apple (Standard bei HEVC) |
@@ -378,7 +380,7 @@ ausrichten.
 | `--fill-gaps` | Pausen der Aufnahme mit Zwischenbildern füllen |
 | `--keep-light F` | Anteil des echten Lichtwechsels, der bleibt (Tag ↔ Nacht; die App nimmt 0,1) |
 | `--auto-brightness` | zu dunkel gezeigte Serie einmal anheben (Tag auf Tageshelligkeit, Sternennacht mit dunklem Himmel) |
-| `--base-look` | Grund-Look für unbearbeitete Keyframes (Tiefen auf, Lichter gehalten, Kontrast, Dynamik) |
+| `--base-look` | Grund-Look für unbearbeitete Keyframes (Tiefen auf, Lichter gehalten, nachts tiefere Schwarztöne) |
 | `--fit-orientation` | mit `--size`: quer angegebene Größe bei Hochkant-Bildern hochkant drehen |
 | `--stabilize` | Verwacklung ausgleichen |
 | `--dust` | Sensorstaub entfernen |

@@ -1,5 +1,13 @@
 # Änderungen
 
+## 0.3.2 (29.11.2026)
+
+- Grund-Look: Vom Tag in die Nacht werden die dunklen Töne mit der Nacht tiefer. Die Nacht blieb seit 0.3 grau
+  (eine Stadt vom Tag in die Nacht, letztes Bild: Himmel 54 von 255, jetzt 38; Schwarz 27, jetzt 15). Die Farben bleiben, ein blauer
+  Nachthimmel behält sein Rot. Tag und Dämmerung sind unverändert, ebenso reine Nacht- und Tagserien.
+- Stabilisieren verschiebt bei Videos unter 2160 px an der langen Seite von selbst um Bruchteile eines Pixels: Ein
+  kurzer Ruck (Wind am Stativ) blieb dort sonst bis zu einem halben Pixel stehen und war sichtbar.
+
 ## 0.3.1 (28.11.2026)
 
 - Sensorstaub wird schon in Schritt 2 unter „Hinweise“ gemeldet (mit „Einschalten“), nicht erst in der Vorschau.

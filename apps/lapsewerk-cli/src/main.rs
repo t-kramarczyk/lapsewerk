@@ -160,7 +160,7 @@ render:
                        scene's light between (day into night: --sharpen 0.3 --sharpen-night 0.1, as the app;
                        a night throughout the app leaves unsharpened)
   --subpixel           with --stabilize: shift by the exact amount (resampled) instead of whole
-                       pixels: steadier, slightly softer
+                       pixels: steadier, slightly softer (on by itself under 2160 px on the long side)
   --fit-orientation    with --size: turn a landscape size upright for upright frames (as the app's
                        presets); an upright size stays as it is
   --replace-frames L   frames (from 1) replaced by their neighbours, as marked by hand in the app
@@ -1928,7 +1928,7 @@ fn run(args: &Args) -> Result<(), String> {
                     .iter()
                     .map(|(k, v)| format!("{k} {v:+}"))
                     .collect();
-                println!("base look:     on every frame ({})", look.join(", "));
+                println!("base look:     on every frame ({}); from day into night the dark tones deepen with the night", look.join(", "));
             }
         }
         if let Some(f) = r.repair.replace.iter().find(|f| **f >= seq.len()) {

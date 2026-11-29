@@ -114,8 +114,70 @@ pub fn hold(rgb: &mut [u16], pedestal: f64, peak: f64) {
     }
 }
 
+/// How much darker a dark tone gets at full [`deepen`]: a share of the way to black for a tone
+/// at black, falling off as the cube of its distance to white.
+pub const NIGHT_DEPTH: f64 = 0.6;
+
+/// Deepens the dark tones of an SDR frame (16-bit sRGB, encoded) by `amount` (0..1 of
+/// [`NIGHT_DEPTH`]): a night shown in a day-to-night film keeps a dark sky and deep shadows
+/// instead of the grey that opening the shadows leaves there. Every pixel is scaled by one factor
+/// from its luma, `1 − amount · NIGHT_DEPTH · (1 − luma)³`, on all three channels alike: the hue stays
+/// (no channel falls to 0 alone, as a contrast acting on each channel makes a deep blue sky lose its
+/// red), nothing gets brighter and white stays white.
+pub fn deepen(rgb: &mut [u16], amount: f64) {
+    let a = (amount.clamp(0.0, 1.0) * NIGHT_DEPTH) as f32;
+    if a <= 0.0 {
+        return;
+    }
+    for p in rgb.as_chunks_mut::<3>().0 {
+        let [r, g, b] = p.map(|v| f32::from(v) / 65535.0);
+        let luma = (0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0.0, 1.0);
+        let f = 1.0 - a * (1.0 - luma).powi(3);
+        for v in p.iter_mut() {
+            *v = (f32::from(*v) * f).round().clamp(0.0, 65535.0) as u16;
+        }
+    }
+}
+
+/// How far into the night a frame is for [`deepen`], from its place between the series' darkest (0)
+/// and brightest (1) light: none through the brighter half of the change of light (day and dusk
+/// keep the look they had), rising smoothly to all of it at the darkest.
+#[must_use]
+pub fn night_share(light: f64) -> f64 {
+    if !light.is_finite() {
+        return 0.0;
+    }
+    let t = ((0.5 - light) / 0.5).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn deepen_darkens_the_dark_keeps_white_and_hue() {
+        let mut px = vec![0u16, 0, 0, 65535, 65535, 65535, 3000, 6000, 14000, 30000, 30000, 30000];
+        deepen(&mut px, 1.0);
+        assert_eq!(&px[0..6], &[0, 0, 0, 65535, 65535, 65535]);
+        // A deep blue: darker, the same proportions (its red does not fall away on its own).
+        let (r, g, b) = (f64::from(px[6]), f64::from(px[7]), f64::from(px[8]));
+        assert!(b < 14000.0 * 0.6 && b > 14000.0 * 0.3, "{b}");
+        assert!((r / b - 3000.0 / 14000.0).abs() < 0.01 && (g / b - 6000.0 / 14000.0).abs() < 0.01);
+        // A mid grey loses a little, far less than the deep blue.
+        assert!(px[9] < 30000 && px[9] > 25000, "{}", px[9]);
+        let mut same = vec![3000u16, 6000, 14000];
+        deepen(&mut same, 0.0);
+        assert_eq!(same, vec![3000, 6000, 14000]);
+    }
+
+    #[test]
+    fn night_share_is_none_by_day_and_all_at_the_darkest() {
+        assert_eq!(night_share(1.0), 0.0);
+        assert_eq!(night_share(0.5), 0.0);
+        assert!((night_share(0.25) - 0.5).abs() < 1e-9);
+        assert_eq!(night_share(0.0), 1.0);
+        assert_eq!(night_share(f64::NAN), 0.0);
+    }
+
     use super::*;
 
     fn code(linear: f64) -> u16 {
