@@ -235,7 +235,7 @@ hebt den Himmel nicht an, und Flugzeuge oder Scheinwerfer, die von Bild zu Bild 
 
 **Verwackelt, z. B. bei Wind:** `--stabilize`. Das Bild wird 4 % größer gerendert und gegen das Wackeln verschoben.
 
-**Sensorstaub (dunkle Flecken im Himmel):** `--dust`. Die App sucht auch bei ausgeschaltetem Schalter einmal danach und meldet gefundene Flecken unter der Vorschau.
+**Sensorstaub (dunkle Flecken im Himmel):** `--dust`. Die App sucht auch bei ausgeschaltetem Schalter einmal danach und meldet gefundene Flecken schon in Schritt 2 unter „Hinweise“ und wieder unter der Vorschau (mit „Einschalten“).
 
 **Blitz, Scheinwerfer, fehlende Bilder:** `--replace-outliers` ersetzt Einzelbilder, die heller oder dunkler als
 ihre Nachbarn sind, `--fill-gaps` füllt Pausen der Aufnahme (bis 12 Bilder) mit Überblendungen. `lapsewerk analyze`

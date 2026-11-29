@@ -1,0 +1,34 @@
+name: Fehler melden / Bug report
+description: Etwas funktioniert nicht wie erwartet. / Something does not work as expected.
+labels: [bug]
+body:
+  - type: textarea
+    id: was
+    attributes:
+      label: Was ist passiert? / What happened?
+      description: Was hast du gemacht, was hast du erwartet, was kam heraus? / What did you do, what did you expect, what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Lapsewerk-Version / version
+      placeholder: "0.3.1"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: "macOS 15.5, MacBook Air M2"
+  - type: input
+    id: kamera
+    attributes:
+      label: Kamera und Objektiv / Camera and lens
+      placeholder: "Sony a6400, 25 mm"
+  - type: textarea
+    id: protokoll
+    attributes:
+      label: Protokollzeile / Log line
+      description: Die Zeile aus dem Protokoll der App oder die Ausgabe der Kommandozeile, wenn vorhanden. / The line from the app's log or the command line output, if any.
+      render: text

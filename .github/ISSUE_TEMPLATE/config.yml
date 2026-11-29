@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Anleitung / Guide
+    url: https://github.com/t-kramarczyk/lapsewerk/blob/main/docs/anleitung.md
+    about: Rezepte für Sonnenaufgang, Nacht, Sternspuren und HDR. / Recipes for sunrise, night, star trails and HDR.
+  - name: Ratgeber / Guides
+    url: https://lapsewerk.de/ratgeber/
+    about: Zeitraffer-Ratgeber mit echten Serien. / Time-lapse guides with real series.

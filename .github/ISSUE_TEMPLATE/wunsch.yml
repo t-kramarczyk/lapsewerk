@@ -1,0 +1,11 @@
+name: Idee oder Wunsch / Feature request
+description: Etwas fehlt oder könnte besser sein. / Something is missing or could be better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: wunsch
+    attributes:
+      label: Was wünschst du dir? / What would you like?
+      description: Beschreibe gern die Serie oder Situation, in der es dir fehlt. / Feel free to describe the series or situation where you miss it.
+    validations:
+      required: true
