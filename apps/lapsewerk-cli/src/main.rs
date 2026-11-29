@@ -1928,7 +1928,10 @@ fn run(args: &Args) -> Result<(), String> {
                     .iter()
                     .map(|(k, v)| format!("{k} {v:+}"))
                     .collect();
-                println!("base look:     on every frame ({}); from day into night the dark tones deepen with the night", look.join(", "));
+                println!(
+                    "base look:     on every frame ({}); from day into night the dark tones deepen with the night",
+                    look.join(", ")
+                );
             }
         }
         if let Some(f) = r.repair.replace.iter().find(|f| **f >= seq.len()) {

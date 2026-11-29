@@ -155,7 +155,9 @@ pub fn night_share(light: f64) -> f64 {
 mod tests {
     #[test]
     fn deepen_darkens_the_dark_keeps_white_and_hue() {
-        let mut px = vec![0u16, 0, 0, 65535, 65535, 65535, 3000, 6000, 14000, 30000, 30000, 30000];
+        let mut px = vec![
+            0u16, 0, 0, 65535, 65535, 65535, 3000, 6000, 14000, 30000, 30000, 30000,
+        ];
         deepen(&mut px, 1.0);
         assert_eq!(&px[0..6], &[0, 0, 0, 65535, 65535, 65535]);
         // A deep blue: darker, the same proportions (its red does not fall away on its own).
