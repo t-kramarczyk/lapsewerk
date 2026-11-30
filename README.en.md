@@ -6,7 +6,9 @@ raw development by [LightCraft](https://github.com/storytold/lightcraft). Free, 
 
 > Status: pre-release (0.3). Changes: [CHANGELOG.md](CHANGELOG.md) (German).
 
-![Analysis of a day-to-night series](docs/screenshots/step2.png)
+![Projects](docs/screenshots/en/start.png)
+![Analysis of a day-to-night series](docs/screenshots/en/step2.png)
+![Before and after](docs/screenshots/en/compare.png)
 
 ## Why Lapsewerk exists
 
