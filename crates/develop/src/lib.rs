@@ -17,6 +17,7 @@ use lapsewerk_core::exposure::Exposure;
 use lapsewerk_core::keyframes::{self, Curves, Interpolation, Keyframe};
 use lapsewerk_core::sequence::Frame;
 pub mod calibrate;
+pub mod camera_profile;
 pub mod lens_db;
 pub mod masks;
 pub mod project;
@@ -30,6 +31,7 @@ use serde_json::json;
 
 pub use lightcraft_engine::RenderJob;
 pub use lightcraft_engine::develop::{DevelopSettings, Mask, controls};
+pub use lightcraft_engine::pipeline::hs_range::FrameRange;
 pub use lightcraft_engine::pipeline::{DeepSamples, OutputSpace, Rendered};
 
 /// Luminance weights of linear Rec. 2020, the space [`Sequence::render_job`] renders measuring jobs in.
@@ -240,6 +242,46 @@ pub enum OneLook {
     Fitted(usize),
     /// None fitted: the raws' own colour matrices, or no frame tried got a camera look (a dark scene).
     Unfitted,
+    /// None fitted: the camera JPEGs of the frames tried are too dark to fit to ([`LOOK_DARKEST_L`]).
+    TooDark,
+}
+
+/// The darkest a camera JPEG may be (mean CIE L*, 0-100) for [`Sequence::use_one_look`] to fit a look to it.
+///
+/// A look fitted to a nearly black JPEG is fitted where its colour is mostly noise and black level: a
+/// starry sky (JPEG at L* 3.6) lifted to a visible sky came out magenta (a* +5.2 at L* 14, against +1.6
+/// with the raws' own colour). Night frames the camera exposed brighter fit well (a mountain night at
+/// L* 19, a lake before dawn at 28) and keep their fit. Telling them apart by the scene's light (EXIF)
+/// would not: the mountain night (EV -0.7) is as dark a scene as the starry sky's (EV -3.9), and
+/// moving its fit to a day frame took its colours 2.5 ΔE further from a reference rendering.
+const LOOK_DARKEST_L: f64 = 10.0;
+
+/// Whether `jpeg` (sRGB) is too dark to fit a look to ([`LOOK_DARKEST_L`]), by its mean L*.
+fn too_dark_to_fit(jpeg: &lightcraft_raster::Rgba8) -> bool {
+    if jpeg.data.is_empty() {
+        return false;
+    }
+    let lin = |v: u8| {
+        let c = f64::from(v) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let sum: f64 = jpeg
+        .data
+        .iter()
+        .map(|p| {
+            let y = 0.2126 * lin(p[0]) + 0.7152 * lin(p[1]) + 0.0722 * lin(p[2]);
+            if y > 216.0 / 24389.0 {
+                116.0 * y.cbrt() - 16.0
+            } else {
+                y * 24389.0 / 27.0
+            }
+        })
+        .sum();
+    sum / (jpeg.data.len() as f64) < LOOK_DARKEST_L
 }
 
 /// A sequence of frames open in a LightCraft session.
@@ -257,6 +299,13 @@ pub struct Sequence {
     skipped_gaps: Vec<(usize, usize)>,
     /// A lens database's profile corrects the vignetting too ([`Self::set_lens_vignette`]).
     lens_vignette: bool,
+    /// The camera profile every frame develops with ([`Self::use_camera_profile`]): its profile id in
+    /// the session, and what it is. `None`: the camera look.
+    camera_profile: Option<(String, camera_profile::CameraProfile)>,
+    /// Each frame's own profile setting before the camera profile was chosen: what its sidecar keeps.
+    own_profiles: Vec<String>,
+    /// The tonal range each frame's Highlights work in ([`Self::use_hs_ranges`]); empty: each frame's own.
+    hs_ranges: Vec<Option<FrameRange>>,
 }
 
 impl Sequence {
@@ -343,6 +392,9 @@ impl Sequence {
             skipped,
             skipped_gaps,
             lens_vignette: false,
+            camera_profile: None,
+            own_profiles: Vec::new(),
+            hs_ranges: Vec::new(),
         })
     }
 
@@ -372,6 +424,8 @@ impl Sequence {
     /// fit is accepted for some frames and refused for others, which renders those about ¾ stop apart (a
     /// night sky at ISO 800: 3 of 169 frames fitted). Raws with colour matrices of their own
     /// get no fitted look and develop the same either way.
+    /// A camera JPEG too dark to fit to (a starry sky, [`LOOK_DARKEST_L`]) is passed over: a night of
+    /// such frames gets none ([`OneLook::TooDark`]).
     /// Call before rendering: sources decoded earlier keep their own look.
     ///
     /// # Errors
@@ -389,13 +443,19 @@ impl Sequence {
             }
         }
         let mut chosen = OneLook::Unfitted;
-        for (k, &i) in candidates.iter().enumerate() {
+        let mut dark = 0;
+        for &i in &candidates {
             let Some(path) = self.frames.get(i).map(|f| f.path.clone()) else {
                 continue;
             };
-            let look = std::fs::read(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| lightcraft_engine::files::camera_look_of(&bytes));
+            let look = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| {
+                let preview = lightcraft_engine::files::embedded_preview_srgb(&bytes, 256);
+                if preview.as_ref().is_some_and(too_dark_to_fit) {
+                    dark += 1;
+                    return Ok(None);
+                }
+                lightcraft_engine::files::camera_look_of(&bytes)
+            });
             match look {
                 Ok(Some(look)) => {
                     self.look = SequenceLook::Shared(Arc::new(look));
@@ -405,15 +465,25 @@ impl Sequence {
                 Ok(None) => {}
                 // The preferred frame must be readable; another frame that is not is passed over here and
                 // reported when it is rendered.
-                Err(reason) if k == 0 => return Err(Error::Path { path, reason }),
+                Err(reason) if i == preferred => return Err(Error::Path { path, reason }),
                 Err(_) => {}
             }
         }
         if chosen == OneLook::Unfitted {
             self.look = SequenceLook::Unfitted;
+            if dark == candidates.len() {
+                chosen = OneLook::TooDark;
+            }
         }
         self.install_loader();
         Ok(chosen)
+    }
+
+    /// Every frame's Highlights work in `ranges` from now on (by frame; `None`, or a frame past the list: its
+    /// own), as LightCraft measures a frame's tonal range ([`FrameRange`]): a time-lapse gives them evened
+    /// over time ([`steady_hs_ranges`]). Only where Highlights is in use (process V18); else no effect.
+    pub fn use_hs_ranges(&mut self, ranges: Vec<Option<FrameRange>>) {
+        self.hs_ranges = ranges;
     }
 
     /// Repairs the raw samples at `defects` (hot pixels, [`hot_pixels`]) in every frame rendered from now on.
@@ -554,6 +624,128 @@ impl Sequence {
         self.lens_vignette
     }
 
+    /// The camera of the series (its first frame's maker and model, as the catalog has them; empty
+    /// when the file names none).
+    #[must_use]
+    pub fn camera(&self) -> (String, String) {
+        self.photos
+            .first()
+            .and_then(|id| self.session.catalog.photo(*id))
+            .map(|p| (p.meta.make.trim().to_owned(), p.meta.camera.trim().to_owned()))
+            .unwrap_or_default()
+    }
+
+    /// The camera profiles installed on this computer for the series' camera ([`camera_profile::find_for`]).
+    #[must_use]
+    pub fn camera_profiles(&self) -> Vec<camera_profile::FoundProfile> {
+        let (make, model) = self.camera();
+        camera_profile::find_for(&make, &model)
+    }
+
+    /// Develops every frame with the camera profile (`.dcp`) at `path` from now on, in place of the
+    /// camera look: its matrices, hue/saturation map and tone replace the raws' own colour model when
+    /// they are decoded. Call before the plan is made ([`Self::plan`]), so the analysis, the keyframes
+    /// and the export develop alike. Pictures that are not raws ignore it. Not calling it keeps the camera
+    /// look, as before. Sidecars written afterwards keep each frame's own profile setting.
+    ///
+    /// # Errors
+    /// When the file cannot be read or is no camera profile.
+    pub fn use_camera_profile(&mut self, path: &Path) -> Result<camera_profile::CameraProfile, Error> {
+        use lightcraft_engine::catalog::Op;
+        let (info, loaded) = camera_profile::CameraProfile::read(path).map_err(|reason| Error::Path {
+            path: path.to_path_buf(),
+            reason,
+        })?;
+        let id = format!(
+            "{}lapsewerk-{}",
+            lightcraft_engine::cmd::dcp_profiles::DCP_PREFIX,
+            info.print()
+        );
+        if let Some((old, _)) = self.camera_profile.take() {
+            self.session.media.camera_profiles.remove(&old);
+        } else {
+            self.own_profiles = self
+                .photos
+                .iter()
+                .map(|p| {
+                    self.session
+                        .develop_of(*p)
+                        .map(|d| d.profile.id.clone())
+                        .unwrap_or_default()
+                })
+                .collect();
+        }
+        self.session.media.camera_profiles.insert(id.clone(), loaded);
+        // In the session's catalog (in memory, nothing is written): LightCraft decodes each photo's source,
+        // measures its white and makes its render jobs from the catalog's settings.
+        for &photo in &self.photos {
+            let mut d = self
+                .session
+                .develop_of(photo)
+                .map(|d| (*d).clone())
+                .unwrap_or_default();
+            d.profile.id.clone_from(&id);
+            self.session
+                .catalog
+                .apply(Op::SetDevelop {
+                    id: photo,
+                    settings: Arc::new(d),
+                    label: "Lapsewerk camera profile".into(),
+                    edited: None,
+                })
+                .map_err(|e| Error::Path {
+                    path: path.to_path_buf(),
+                    reason: e.to_string(),
+                })?;
+        }
+        self.camera_profile = Some((id, info.clone()));
+        Ok(info)
+    }
+
+    /// The camera profile every frame develops with ([`Self::use_camera_profile`]); `None`: the camera look.
+    #[must_use]
+    pub fn camera_profile(&self) -> Option<&camera_profile::CameraProfile> {
+        self.camera_profile.as_ref().map(|(_, p)| p)
+    }
+
+    /// `settings` of `frame` with the frame's own profile setting in place of the camera profile chosen
+    /// here ([`Self::use_camera_profile`]): as its sidecar is to keep them (the camera profile is this
+    /// run's, not the photo's), and as the deflicker measures the frame. [`Self::render_job`] develops
+    /// such settings with the camera look. Without a camera profile: `settings` as they are.
+    #[must_use]
+    pub fn with_own_profile(&self, frame: usize, mut settings: DevelopSettings) -> DevelopSettings {
+        if let Some((id, _)) = &self.camera_profile
+            && settings.profile.id == *id
+        {
+            settings.profile.id = self.own_profiles.get(frame).cloned().unwrap_or_default();
+        }
+        settings
+    }
+
+    /// The camera profile chosen here back in photo `id`'s settings in the catalog, after a sidecar
+    /// was written from them.
+    fn keep_camera_profile(&mut self, id: PhotoId) {
+        use lightcraft_engine::catalog::Op;
+        let Some((profile, _)) = &self.camera_profile else {
+            return;
+        };
+        let mut d = self
+            .session
+            .develop_of(id)
+            .map(|d| (*d).clone())
+            .unwrap_or_default();
+        if d.profile.id == *profile {
+            return;
+        }
+        d.profile.id.clone_from(profile);
+        let _ = self.session.catalog.apply(Op::SetDevelop {
+            id,
+            settings: Arc::new(d),
+            label: "Lapsewerk camera profile".into(),
+            edited: None,
+        });
+    }
+
     /// The frames, in sequence order.
     #[must_use]
     pub fn frames(&self) -> &[Frame] {
@@ -601,6 +793,10 @@ impl Sequence {
                 .is_some_and(|l| l.source == lightcraft_engine::develop::LensSource::Database)
         {
             d.optics.profile_vignetting = 0.0;
+        }
+        // The camera profile chosen for the series, on every frame (keyframes included).
+        if let Some((id, _)) = &self.camera_profile {
+            d.profile.id.clone_from(id);
         }
         lightcraft_engine::pipeline::local::normalize_wb(&mut d, &info);
         if d.wb.mode == WbMode::AsShot {
@@ -787,7 +983,7 @@ impl Sequence {
             }
             let op = Op::SetDevelop {
                 id,
-                settings: Arc::new(plan.settings(frame, 0.0)),
+                settings: Arc::new(self.with_own_profile(frame, plan.settings(frame, 0.0))),
                 label: "Lapsewerk keyframe".into(),
                 edited: None,
             };
@@ -797,6 +993,7 @@ impl Sequence {
                 .apply(op)
                 .map_err(|e| e.to_string())
                 .and_then(|_| self.session.save_sidecar(id).map_err(|e| e.to_string()));
+            self.keep_camera_profile(id);
             out.push(match written {
                 Ok(saved) => KeyframeWrite::Written {
                     frame,
@@ -819,18 +1016,23 @@ impl Sequence {
         let id = self.photo(frame)?;
         let op = Op::SetDevelop {
             id,
-            settings: Arc::new(settings),
+            settings: Arc::new(self.with_own_profile(frame, settings)),
             label: "Lapsewerk keyframe".into(),
             edited: None,
         };
-        self.session
+        let saved = self
+            .session
             .catalog
             .apply(op)
-            .map_err(|e| Error::Sidecar(e.to_string()))?;
-        self.session
-            .save_sidecar(id)
-            .map(|saved| saved.path)
             .map_err(|e| Error::Sidecar(e.to_string()))
+            .and_then(|_| {
+                self.session
+                    .save_sidecar(id)
+                    .map(|saved| saved.path)
+                    .map_err(|e| Error::Sidecar(e.to_string()))
+            });
+        self.keep_camera_profile(id);
+        saved
     }
 
     /// The XMP sidecar of `frame`, if it has one.
@@ -1204,6 +1406,17 @@ impl Sequence {
             .session
             .export_job(id, max_w.max(1), max_h.max(1), space, depth)
             .map_err(Error::Render)?;
+        // Settings without the camera profile chosen for the series (`Self::with_own_profile`): decoded
+        // with the camera look, as without one.
+        if let Some((profile, _)) = &self.camera_profile
+            && settings.profile.id != *profile
+            && let Some(p) = self.session.catalog.photo(id).cloned()
+        {
+            job.source = self.session.media.source_ref_without_profile(&p, job.level);
+        }
+        // LightCraft's exports shrink with Lanczos-3; its negative lobes in linear light ring bright lights
+        // (city lights, planets) with black. The area box never goes negative (LightCraft patch).
+        job.request.downscale = lightcraft_engine::pipeline::Downscale::Area;
         // LightCraft loads anything over 2560 px at the sensor's full size (33 MP for the A7 IV) and
         // develops all of it; a video frame needs a third of that. Load at the size the output needs
         // instead (its source level's rule, `source_edge_needed`, with the actual output size). The
@@ -1247,6 +1460,11 @@ impl Sequence {
         job.stages = None;
         // Full quality even for measuring: draft renders skip refinements that change brightness.
         job.request.quality = Quality::Full;
+        // Highlights in the tonal range evened over time (`Self::use_hs_ranges`): not each frame's own,
+        // which moves with the clouds.
+        if let Some(range) = self.hs_ranges.get(frame).copied().flatten() {
+            job = job.with_hs_range(Some(range));
+        }
         Ok(job)
     }
 
@@ -2140,8 +2358,197 @@ fn has_crs_settings(text: &str) -> bool {
     })
 }
 
+/// Whether `s` has Highlights work in the frame's tonal range (process V18 with Highlights, globally
+/// or in a mask): only then does a range given with [`Sequence::use_hs_ranges`] change anything.
+#[must_use]
+pub fn highlights_use_range(s: &DevelopSettings) -> bool {
+    lightcraft_engine::pipeline::hs_range::wanted(s)
+}
+
+/// Frames over which [`steady_hs_ranges`] evens the tonal ranges out: about 2 s of film at 25
+/// frames a second.
+pub const HS_RANGE_FRAMES: usize = 49;
+
+/// The tonal ranges Highlights work in (process V18), from each frame's own (`measured`, by frame),
+/// evened over time: a running median over [`HS_RANGE_FRAMES`] (a frame where clouds open or close
+/// does not count), smoothed over as many, and at each of the `keyframes` its own range again, faded in
+/// over at most as many frames (a keyframe looks as it was edited). `None` where nothing was measured
+/// near a frame.
+///
+/// LightCraft's Highlights act relative to each frame's range (from the 2nd to the 99th
+/// percentile), their strength with its width to the power 2.4: moving clouds changed the width
+/// from frame to frame, and Highlights at −49 and −79 then flickered 0.0199 stops as seen instead
+/// of 0.0153.
+#[must_use]
+pub fn steady_hs_ranges(measured: &[Option<FrameRange>], keyframes: &[usize]) -> Vec<Option<FrameRange>> {
+    let lo: Vec<f64> = measured
+        .iter()
+        .map(|r| r.map_or(f64::NAN, |r| f64::from(r.lo)))
+        .collect();
+    let hi: Vec<f64> = measured
+        .iter()
+        .map(|r| r.map_or(f64::NAN, |r| f64::from(r.hi)))
+        .collect();
+    let (lo, hi) = (steady(&lo, keyframes), steady(&hi, keyframes));
+    lo.iter()
+        .zip(&hi)
+        .map(|(&lo, &hi)| {
+            (lo.is_finite() && hi.is_finite()).then(|| FrameRange {
+                lo: lo as f32,
+                hi: hi as f32,
+            })
+        })
+        .collect()
+}
+
+/// [`steady_hs_ranges`] of one value (NaN: not measured).
+fn steady(v: &[f64], keyframes: &[usize]) -> Vec<f64> {
+    let n = v.len();
+    let half = HS_RANGE_FRAMES / 2;
+    let window = |i: usize| i.saturating_sub(half)..(i + half + 1).min(n);
+    // running median
+    let median: Vec<f64> = (0..n)
+        .map(|i| {
+            let mut w: Vec<f64> = v
+                .get(window(i))
+                .unwrap_or(&[])
+                .iter()
+                .copied()
+                .filter(|x| x.is_finite())
+                .collect();
+            if w.is_empty() {
+                return f64::NAN;
+            }
+            w.sort_by(f64::total_cmp);
+            let m = w.len() / 2;
+            if w.len() % 2 == 1 {
+                w[m]
+            } else {
+                f64::midpoint(w[m - 1], w[m])
+            }
+        })
+        .collect();
+    // smoothed with a triangle as wide
+    let smooth: Vec<f64> = (0..n)
+        .map(|i| {
+            let (mut sum, mut weight) = (0.0, 0.0);
+            for j in window(i) {
+                let x = median[j];
+                if x.is_finite() {
+                    let w = (half + 1 - i.abs_diff(j)) as f64;
+                    sum += w * x;
+                    weight += w;
+                }
+            }
+            if weight > 0.0 { sum / weight } else { f64::NAN }
+        })
+        .collect();
+    // each keyframe's own value, faded in: between two keyframes nearer than the window the two
+    // fades add up to one (the offset goes from one to the other), else each fades out on its own
+    let keys: Vec<(usize, f64)> = keyframes
+        .iter()
+        .copied()
+        .filter(|&k| k < n)
+        .filter_map(|k| {
+            let d = v[k] - smooth[k];
+            d.is_finite().then_some((k, d))
+        })
+        .collect();
+    let fade = |dist: usize, over: usize| {
+        if dist >= over.max(1) {
+            0.0
+        } else {
+            0.5 * (1.0 + (std::f64::consts::PI * dist as f64 / over.max(1) as f64).cos())
+        }
+    };
+    let mut out = smooth;
+    for i in 0..n {
+        let before = keys.iter().rev().find(|(k, _)| *k <= i);
+        let after = keys.iter().find(|(k, _)| *k > i);
+        let over = match (before, after) {
+            (Some(&(a, _)), Some(&(b, _))) => (b - a).min(HS_RANGE_FRAMES),
+            _ => HS_RANGE_FRAMES,
+        };
+        let mut offset = 0.0;
+        if let Some(&(a, d)) = before {
+            offset += d * fade(i - a, over);
+        }
+        if let Some(&(b, d)) = after {
+            offset += d * fade(b - i, over);
+        }
+        out[i] += offset;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    use super::FrameRange;
+
+    #[test]
+    fn a_nearly_black_camera_jpeg_is_not_fitted_to() {
+        let image = |v: u8| lightcraft_raster::Rgba8 {
+            width: 4,
+            height: 4,
+            data: vec![[v, v, v, 255]; 16],
+        };
+        // a starry sky's JPEG (L* about 3.6) is too dark; a night the camera showed at L* 19 is not
+        assert!(super::too_dark_to_fit(&image(9)));
+        assert!(!super::too_dark_to_fit(&image(48)));
+        assert!(!super::too_dark_to_fit(&image(200)));
+        // a mostly black frame with a bright half is fitted
+        let mut half = image(0);
+        for p in half.data.iter_mut().take(8) {
+            *p = [180, 180, 180, 255];
+        }
+        assert!(!super::too_dark_to_fit(&half));
+    }
+
+    #[test]
+    fn tonal_ranges_are_evened_over_time_and_keyframes_keep_their_own() {
+        // a range whose width jumps by up to a stop frame to frame (clouds), over a slow widening
+        let n = 400;
+        let measured: Vec<Option<FrameRange>> = (0..n)
+            .map(|i| {
+                let jitter = (((i * 7919) % 13) as f32 / 12.0 - 0.5) * 1.0;
+                let lo = -4.0 - i as f32 / 200.0 + jitter;
+                (i != 150).then_some(FrameRange { lo, hi: 3.0 })
+            })
+            .collect();
+        let keys = [0, 250, n - 1];
+        let steady = super::steady_hs_ranges(&measured, &keys);
+        assert_eq!(steady.len(), n);
+        let span = |r: &Option<FrameRange>| r.map(|r| f64::from(r.hi - r.lo));
+        let step = |v: &[Option<FrameRange>]| {
+            v.windows(2)
+                .filter_map(|w| Some((span(&w[1])? - span(&w[0])?).abs()))
+                .fold(0.0, f64::max)
+        };
+        // frame to frame the width moves far less than measured
+        assert!(
+            step(&steady) < step(&measured) / 10.0,
+            "{} {}",
+            step(&steady),
+            step(&measured)
+        );
+        // a frame not measured gets one; the slow widening is kept
+        assert!(steady[150].is_some());
+        assert!(span(&steady[n - 30]).unwrap() > span(&steady[30]).unwrap() + 1.0);
+        // keyframes as edited
+        for k in keys {
+            assert!(
+                (span(&steady[k]).unwrap() - span(&measured[k]).unwrap()).abs() < 1e-4,
+                "{k}"
+            );
+        }
+        // nothing measured: nothing
+        assert!(
+            super::steady_hs_ranges(&[None, None], &[0])
+                .iter()
+                .all(Option::is_none)
+        );
+    }
+
     #[test]
     #[cfg(unix)]
     fn a_photo_turned_into_a_pipe_is_refused_not_waited_for() {
@@ -2232,6 +2639,86 @@ mod tests {
                 p
             })
             .collect()
+    }
+
+    #[test]
+    fn a_camera_profile_goes_on_every_frame_but_not_into_sidecars() {
+        use lightcraft_raw::dcp::{DcpProfile, write_dcp};
+        let paths = frames("camera-profile", 3);
+        let mut seq = Sequence::open(&paths).unwrap();
+        let own = seq.settings(1).unwrap().profile.id;
+        assert!(seq.camera_profile().is_none());
+        // Not a profile: refused, nothing changes.
+        let bad = paths[0].with_file_name("bad.dcp");
+        std::fs::write(&bad, b"IIRC no profile").unwrap();
+        assert!(seq.use_camera_profile(&bad).is_err());
+        assert_eq!(seq.settings(1).unwrap().profile.id, own);
+        // A profile of our own numbers (sRGB's matrix).
+        let m = lightcraft_raw::Mat3([
+            [3.2406, -1.5372, -0.4986],
+            [-0.9689, 1.8758, 0.0415],
+            [0.0557, -0.2040, 1.0570],
+        ]);
+        let file = paths[0].with_file_name("mine.dcp");
+        let bytes = write_dcp(&DcpProfile {
+            name: "Mine".into(),
+            camera_model: "Testmaker TM-1".into(),
+            color: lightcraft_raw::ColorData {
+                illuminant: [21, 0],
+                color_matrix: [Some(m), None],
+                ..Default::default()
+            },
+        })
+        .unwrap();
+        std::fs::write(&file, bytes).unwrap();
+        let p = seq.use_camera_profile(&file).unwrap();
+        assert_eq!(
+            (p.name.as_str(), p.camera_model.as_str()),
+            ("Mine", "Testmaker TM-1")
+        );
+        assert_eq!(seq.camera_profile(), Some(&p));
+        let id = seq.settings(0).unwrap().profile.id;
+        assert!(
+            id.starts_with(lightcraft_engine::cmd::dcp_profiles::DCP_PREFIX),
+            "{id}"
+        );
+        assert!(id.ends_with(&p.print()), "{id}");
+        for f in 0..3 {
+            assert_eq!(seq.settings(f).unwrap().profile.id, id);
+            // Measured with the frame's own profile.
+            assert_eq!(seq.with_own_profile(f, seq.settings(f).unwrap()).profile.id, own);
+        }
+        // The plan's frames have it too.
+        let plan = seq.plan(Interpolation::Smooth).unwrap();
+        assert_eq!(plan.settings(2, 0.0).profile.id, id);
+        // A keyframe saved: the sidecar keeps the frame's own profile, the frame keeps the camera profile.
+        let mut d = seq.settings(1).unwrap();
+        d.light.exposure = 0.4;
+        let side = seq.save_keyframe(1, d).unwrap();
+        let xmp = std::fs::read_to_string(&side).unwrap();
+        assert!(!xmp.contains(&id), "{xmp}");
+        assert_eq!(seq.settings(1).unwrap().profile.id, id);
+        assert!((seq.settings(1).unwrap().light.exposure - 0.4).abs() < 1e-9);
+        // Another profile in its place: the new one.
+        let other = paths[0].with_file_name("other.dcp");
+        std::fs::write(
+            &other,
+            write_dcp(&DcpProfile {
+                name: "Other".into(),
+                camera_model: "Testmaker TM-1".into(),
+                color: lightcraft_raw::ColorData {
+                    illuminant: [17, 0],
+                    color_matrix: [Some(m), None],
+                    ..Default::default()
+                },
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let q = seq.use_camera_profile(&other).unwrap();
+        assert_ne!(q.print(), p.print());
+        assert!(seq.settings(0).unwrap().profile.id.ends_with(&q.print()));
+        assert_eq!(seq.with_own_profile(0, seq.settings(0).unwrap()).profile.id, own);
     }
 
     #[test]

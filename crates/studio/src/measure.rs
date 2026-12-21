@@ -10,7 +10,7 @@ use lapsewerk_core::deflicker::{self, ImageView, MeasureOptions, Rect};
 use lapsewerk_core::regional::{self, Grid};
 use lapsewerk_core::stabilize::Thumb;
 use lapsewerk_develop::{
-    DeepSamples, DevelopPlan, Output, REC2020_LUMINANCE, Rendered, Sequence, raw_brightness,
+    DeepSamples, DevelopPlan, FrameRange, Output, REC2020_LUMINANCE, Rendered, Sequence, raw_brightness,
 };
 
 use crate::{CANCELLED, Reporter, Step};
@@ -64,6 +64,9 @@ pub struct Pass {
     pub sizes: Vec<Option<(usize, usize)>>,
     /// Share of each frame at white (burnt-out highlights), per frame.
     pub clipped: Vec<Option<f32>>,
+    /// Each frame's tonal range as LightCraft's Highlights see it (process V18), measured on the
+    /// measuring pass's sources; empty for the other passes.
+    pub ranges: Vec<Option<FrameRange>>,
     pub time: Duration,
 }
 
@@ -133,7 +136,7 @@ pub fn keyframe_edits(
         // the same for a sequence).
         // Exposed as the measurement was (its offset, taken off again), so both burn out alike.
         let offset = offsets.get(k).copied().unwrap_or(0.0);
-        let mut settings = base.clone();
+        let mut settings = seq.with_own_profile(k, base.clone());
         settings.light.exposure += offset;
         let job = seq
             .render_job(k, settings, cfg.edge, cfg.edge, Output::LinearRec2020)
@@ -205,6 +208,7 @@ pub fn pass(
             && k.perceived.len() == n
             && k.sizes.len() == n
             && k.clipped.len() == n
+            && (step != Step::Measure || k.ranges.len() == n)
     });
     let keep = |i: usize| kept.is_some_and(|(_, again)| again.get(i) == Some(&false));
     // The check pass lifts every frame to the day's brightness: with a white balance that turns
@@ -221,10 +225,16 @@ pub fn pass(
         // Verifying measures the frames as they will look (curve and contrast too): it reports
         // what is left to see; working the corrections out leaves them out.
         let full = plan.settings(i, offsets.get(i).copied().unwrap_or(0.0));
+        // A DCP camera profile chosen for the series is left out of the measuring (the frames measured
+        // with the camera look, as without it): its tone curve takes the deep shadows to black (a fifth
+        // of a dusk frame with one profile, a few percent at the noise floor with another), and the log
+        // mean of what is left jumped from frame to frame by up to 0.13 stops where the frames themselves
+        // brighten smoothly. The exposure offsets found act before the tone, so they hold for the
+        // profile's frames too; verifying measures the frames as they will look, profile included.
         let mut settings = if step == Step::Verify {
             full
         } else {
-            for_measuring(full)
+            seq.with_own_profile(i, for_measuring(full))
         };
         if let Some(wb) = one_wb {
             settings.wb = wb;
@@ -260,6 +270,17 @@ pub fn pass(
         })
         .collect();
     let raw = from_kept(&|k, i| k.raw.get(i).copied().flatten());
+    // The tonal ranges come with the measuring pass, on the sources it decodes anyway (they do not
+    // depend on the tone curve, contrast, shadows, highlights or exposure left out of it).
+    let with_ranges = step == Step::Measure;
+    let ranges: Vec<Mutex<Option<FrameRange>>> = (0..n)
+        .map(|i| {
+            Mutex::new(
+                kept.filter(|_| keep(i))
+                    .and_then(|(k, _)| k.ranges.get(i).copied().flatten()),
+            )
+        })
+        .collect();
     let sizes: Vec<Mutex<Option<(usize, usize)>>> = (0..n)
         .map(|i| {
             Mutex::new(
@@ -302,9 +323,22 @@ pub fn pass(
                     let Some(job) = slot.lock().ok().and_then(|mut j| j.take()) else {
                         continue;
                     };
-                    let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()))
-                        .map_err(|_| "the renderer crashed".to_owned())
-                        .and_then(|done| done.rendered);
+                    let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if with_ranges {
+                            job.run_measuring_hs_range()
+                        } else {
+                            (job.run(), None)
+                        }
+                    }))
+                    .map_err(|_| "the renderer crashed".to_owned())
+                    .and_then(|(done, range)| {
+                        if let Some(slot) = ranges.get(i)
+                            && let Ok(mut slot) = slot.lock()
+                        {
+                            *slot = range;
+                        }
+                        done.rendered
+                    });
                     let value = match rendered {
                         Ok(r) => {
                             if let (Some(d), Some(Ok(mut s))) = (&r.deep, sizes.get(i).map(Mutex::lock)) {
@@ -394,6 +428,14 @@ pub fn pass(
             .into_iter()
             .map(|m| m.into_inner().ok().flatten())
             .collect(),
+        ranges: if with_ranges {
+            ranges
+                .into_iter()
+                .map(|m| m.into_inner().ok().flatten())
+                .collect()
+        } else {
+            Vec::new()
+        },
         time: started.elapsed(),
     })
 }

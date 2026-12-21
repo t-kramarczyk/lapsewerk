@@ -309,6 +309,10 @@ pub fn render(
             lapsewerk_develop::lens_db::words(),
             if args.base_look { "on" } else { "off" }
         );
+        let made = match seq.camera_profile() {
+            Some(p) => format!("{made}; colour: DCP camera profile {}", p.name),
+            None => made,
+        };
         let mut i = w.next();
         while i < n {
             if keep.contains(&i) {
@@ -887,10 +891,11 @@ fn settings_in_words(args: &RenderArgs, plan: &DevelopPlan, n: usize) -> String 
 /// render's fingerprint that come from the settings alone (not the frame count, repairs or
 /// keyframes, which the analysis decides or the writer compares later). Deflicker, keep light and
 /// passes are left out: they only decide the offsets, which are compared with a tolerance.
-const EARLY_SETTINGS: [&str; 15] = [
+const EARLY_SETTINGS: [&str; 16] = [
     "program",
     "photos",
     "lens profiles",
+    "colour",
     "size",
     "frame rate",
     "timecode",
@@ -940,6 +945,14 @@ fn args_in_words(args: &RenderArgs, n: usize) -> Vec<String> {
             ""
         }
     ));
+    // A DCP camera profile by its file and content (none: the camera look, said by no line, as before).
+    if let Some(path) = &args.camera_profile {
+        words.push(format!(
+            "colour: DCP camera profile {} {}",
+            path.display(),
+            lapsewerk_develop::camera_profile::print_of(path).unwrap_or_else(|| "unreadable".to_owned())
+        ));
+    }
     words.extend([
         format!("size: {}x{}", v.width, v.height),
         format!("frame rate: {}/{}", v.fps_num, v.fps_den),
@@ -1170,6 +1183,13 @@ fn note_delivery(
     // The lens correction and the base look: a delivery before and after the lens database
     // differs in its geometry, and the base look in its tone; said in every INFO.txt.
     let (lens, how) = seq.lens(0);
+    text.push_str(&format!(
+        "colour     {}\n",
+        seq.camera_profile().map_or_else(
+            || "camera look".to_owned(),
+            |p| format!("DCP camera profile {} (made for the {})", p.name, p.camera_model)
+        )
+    ));
     text.push_str(&format!(
         "lens       {}: {} (lens profiles: {})\nbase look  {}\n",
         if lens.is_empty() { "unnamed" } else { lens.as_str() },

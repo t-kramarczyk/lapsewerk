@@ -1,5 +1,32 @@
 # Änderungen
 
+## 0.4.0 (21.12.2026)
+
+**Für Umsteiger von 0.3:** Lapsewerk rechnet mit dem LightCraft-Stand vom Dezember. Bestehende Projekte öffnen wie
+gewohnt, die Analyse wird einmal neu gemessen. Bildfolgen, die mit 0.3 begonnen wurden, lassen sich nicht mit 0.4
+fortsetzen (anderes Programm, andere Bilder): neu exportieren. Serien mit bearbeiteten Keyframes können etwas anders
+aussehen als mit 0.3 (siehe unten).
+
+- **Keyframes aus dem Raw-Programm näher am Original:** Lichter, Weiß, Gradationskurven, HSL und Color Grading aus
+  XMP-Dateien (crs-Werte) wirken so, wie LightCraft sie an Vergleichsbildern gemessen hat; Tiefen wirken wieder voll.
+  Eine Serie mit kräftigen Keyframe-Einstellungen kann dadurch dunkler und satter werden (in unserer Messung: ein
+  Abendhimmel 1,9 L* dunkler, etwas blauer).
+- **Lichter-Regler ohne Flackern:** Wie stark „Lichter“ wirkt, hängt jetzt vom Helligkeitsumfang des Bildes ab. In
+  einem Zeitraffer mit ziehenden Wolken schwankt der von Bild zu Bild; Lapsewerk misst ihn für jedes Bild und glättet
+  ihn über etwa zwei Sekunden Film, an den Keyframes gilt der eigene Wert. Eine Dämmerungsserie flackert dadurch sogar
+  weniger als mit 0.3 (0,0153 → 0,0137 Blenden).
+- **Farbprofil wählbar (Schritt 4, `--camera-profile`):** Liegen auf dem Mac DCP-Kameraprofile einer installierten
+  Raw-Software, kann eines davon für alle Bilder gelten; `--camera-profiles` listet die passenden. Standard bleibt der
+  Kamera-Look. Der Ausgleich misst weiter mit dem Kamera-Look, damit tiefe Schatten des Profils nicht flackern.
+- **Sauberere Schatten:** Die Rauschminderung arbeitet in den tiefsten Schatten, bevor Schwarz abgeschnitten wird, und
+  der Weißabgleich kommt vor dem Entmosaiken: weniger Farbrauschen und Farbsäume in dunklen Bereichen.
+- **Nachtserien wie bisher:** Den Kamera-Look passt Lapsewerk nicht an fast schwarze Kamerabilder an (ein Sternenhimmel
+  wurde sonst rötlich); dann gelten wie in 0.3 die Farben der Raws.
+- **Objektive:** Kein Absturz mehr bei Objektivnamen mit Halbgeviertstrich (24–70mm); starke Verzeichnung wird besser
+  entzerrt.
+- **Schneller:** In unseren Messungen rechnen dieselben Serien 10 bis 50 % schneller.
+- Der Regler für KI-Farbsäume aus LightCraft ist ausgeblendet (er braucht ein Modell, das Lapsewerk nicht mitbringt).
+
 ## 0.3.2 (29.11.2026)
 
 - Grund-Look: Vom Tag in die Nacht werden die dunklen Töne mit der Nacht tiefer. Die Nacht blieb seit 0.3 grau

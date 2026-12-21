@@ -46,6 +46,8 @@ pub struct Finish {
     pub auto_bright: bool,
     /// A lens database's profile evens the corners' vignetting too (`--lens-vignette`).
     pub lens_vignette: bool,
+    /// The DCP camera profile every frame develops with (`--camera-profile`); `None`: the camera look.
+    pub camera_profile: Option<PathBuf>,
     /// The video's brightness shaped by hand: (frame, stops) points.
     pub brightness: Vec<(usize, f64)>,
     pub stabilize: bool,
@@ -82,6 +84,14 @@ pub struct Finish {
     pub fill_gaps: bool,
 }
 
+impl Finish {
+    /// The camera profile chosen, while its file is there (one deleted or moved since: the camera look).
+    #[must_use]
+    pub fn usable_camera_profile(&self) -> Option<PathBuf> {
+        self.camera_profile.clone().filter(|p| p.is_file())
+    }
+}
+
 impl Default for Finish {
     fn default() -> Self {
         Self {
@@ -92,6 +102,7 @@ impl Default for Finish {
             hold_blacks: true,
             auto_bright: true,
             lens_vignette: false,
+            camera_profile: None,
             brightness: Vec::new(),
             stabilize: false,
             subpixel: false,
@@ -574,6 +585,8 @@ pub struct ProjectState {
     pub developed: Option<(usize, usize)>,
     /// The lens as named in the files, and how it is corrected ([`Sequence::lens`]).
     pub lens: (String, Option<bool>),
+    /// The DCP camera profiles installed for the series' camera ([`Sequence::camera_profiles`]).
+    pub camera_profiles: Vec<lapsewerk_develop::camera_profile::FoundProfile>,
     /// The frame (from 0) the night sky work found its sky in, once looked for.
     pub sky_frame: Option<usize>,
     /// A slow swell or kink over 10-20 frames, as `--verify` names it (frame from 0, stops).
@@ -920,6 +933,7 @@ impl ProjectState {
         RenderArgs {
             photos: lapsewerk_studio::photos_words(&self.files),
             lens_vignette: f.lens_vignette,
+            camera_profile: f.usable_camera_profile(),
             out: self.target(),
             sequence: self.sequence,
             frame_format: self.frame_format,
@@ -1185,6 +1199,9 @@ impl ProjectState {
         }
         if self.finish.lens_vignette {
             put("--lens-vignette", None);
+        }
+        if let Some(path) = self.finish.usable_camera_profile() {
+            put("--camera-profile", Some(path.to_string_lossy().into_owned()));
         }
         if self.skip.1 > 0 {
             put("--skip-last", Some(self.skip.1.to_string()));
@@ -1638,7 +1655,7 @@ impl ProjectState {
             "editedSeen": self.edited_seen,
             "step": self.step,
             "finish": {
-                "deflicker": f.deflicker, "smoothing": f.smoothing, "thorough": f.thorough, "keepLight": f.keep_light, "holdBlacks": f.hold_blacks, "autoBright": f.auto_bright, "lensVignette": f.lens_vignette, "brightness": f.brightness,
+                "deflicker": f.deflicker, "smoothing": f.smoothing, "thorough": f.thorough, "keepLight": f.keep_light, "holdBlacks": f.hold_blacks, "autoBright": f.auto_bright, "lensVignette": f.lens_vignette, "cameraProfile": f.camera_profile, "brightness": f.brightness,
                 "stabilize": f.stabilize, "subpixel": f.subpixel, "sharpen": f.sharpen, "sharpenAmount": (f.sharpen_amount * 100.0).round() / 100.0, "sharpenFade": f.sharpen_fade, "dust": f.dust, "smoothMotion": f.smooth_motion, "tween": f.tween,
                 "denoise": f.denoise, "lightPollution": f.light_pollution, "reduceStars": f.reduce_stars,
                 "trails": f.trails, "sky": f.sky, "reference": f.reference, "referenceLow": f.reference_low, "regional": f.regional,
@@ -1721,6 +1738,11 @@ impl ProjectState {
             d.hold_blacks = flag(f, "holdBlacks").unwrap_or(true);
             d.auto_bright = flag(f, "autoBright").unwrap_or(true);
             d.lens_vignette = flag(f, "lensVignette").unwrap_or(false);
+            d.camera_profile = f
+                .get("cameraProfile")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
             d.brightness = f
                 .get("brightness")
                 .and_then(Value::as_array)
@@ -2358,6 +2380,7 @@ impl App {
             untouched_kept: Vec::new(),
             shown_video: (0, 0),
             lens: (String::new(), None),
+            camera_profiles: Vec::new(),
             developed: None,
             sky_frame: None,
             measured_wave: None,
@@ -2421,14 +2444,21 @@ impl App {
             self.say(text, true);
         }
         let lens_vignette = self.project.as_ref().is_some_and(|p| p.finish.lens_vignette);
+        let camera_profile = self
+            .project
+            .as_ref()
+            .and_then(|p| p.finish.usable_camera_profile());
         let task = Task::spawn(&self.ctx, move |rep| {
             let open = OpenSettings {
                 lens_vignette,
+                camera_profile,
                 ..OpenSettings::default()
             };
             let opened = lapsewerk_studio::open(&files, &open, rep);
             match opened {
                 Ok((seq, plan)) => {
+                    // The camera profiles installed for the series' camera, offered in step 4.
+                    let camera_profiles = seq.camera_profiles();
                     let timing = lapsewerk_core::sequence::timing(seq.frames());
                     // The project file: what the import learned, the app's settings kept.
                     // Only over a file read (or none): one that can't be read stays as it is.
@@ -2438,7 +2468,12 @@ impl App {
                         file.app = old.and_then(|old| old.app);
                         let _ = file.save(&folder_owned);
                     }
-                    Outcome::Opened(Box::new(crate::work::Opened { seq, plan, timing }))
+                    Outcome::Opened(Box::new(crate::work::Opened {
+                        seq,
+                        plan,
+                        timing,
+                        camera_profiles,
+                    }))
                 }
                 Err(e) => Outcome::Failed(e),
             }
@@ -2497,6 +2532,23 @@ impl App {
             return;
         }
         p.finish.lens_vignette = on;
+        p.measured = None;
+        let (folder, step) = (p.folder.clone(), p.step);
+        self.save_project_settings();
+        self.open_folder(&folder);
+        if let Some(p) = &mut self.project {
+            p.step = step.min(p.reached.max(1));
+        }
+    }
+
+    /// Chooses the DCP camera profile every frame develops with (`None`: the camera look): the folder
+    /// opened again with it (the frames' colours change, so their analysis too).
+    pub fn set_camera_profile(&mut self, path: Option<PathBuf>) {
+        let Some(p) = &mut self.project else { return };
+        if p.finish.camera_profile == path || self.task.is_some() {
+            return;
+        }
+        p.finish.camera_profile = path;
         p.measured = None;
         let (folder, step) = (p.folder.clone(), p.step);
         self.save_project_settings();
@@ -3584,6 +3636,7 @@ impl App {
                 p.unreadable = odd;
                 p.developed = lapsewerk_studio::developed_size(&o.seq, &o.plan, 0);
                 p.lens = o.seq.lens(0);
+                p.camera_profiles = o.camera_profiles;
                 let seq = Arc::new(Mutex::new(o.seq));
                 let plan = Arc::new(o.plan);
                 p.seq = Some(Arc::clone(&seq));

@@ -34,11 +34,16 @@ impl Group {
         out.extend(
             controls::CONTROLS
                 .iter()
-                .filter(|c| self.prefixes.iter().any(|p| c.id.starts_with(p))),
+                .filter(|c| self.prefixes.iter().any(|p| c.id.starts_with(p)))
+                .filter(|c| !LEFT_OUT.contains(&c.id)),
         );
         out
     }
 }
+
+/// LightCraft controls the panel leaves out: the AI defringe amount works only with a model the user
+/// installs in LightCraft, which Lapsewerk does not offer (the slider would do nothing).
+const LEFT_OUT: &[&str] = &["optics.aiDefringe"];
 
 /// The groups. Left out: HDR output (the export sets it), black-and-white mixing, profile, geometry
 /// and crop (framing is the video's, step 4).

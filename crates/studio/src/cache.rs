@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use lapsewerk_core::exposure::StepCheck;
-use lapsewerk_develop::{DevelopPlan, Sequence};
+use lapsewerk_develop::{DevelopPlan, FrameRange, Sequence};
 
 use crate::measure::Pass;
 use crate::{Analysis, MeasureSettings, Reporter};
@@ -19,7 +19,7 @@ use crate::{Analysis, MeasureSettings, Reporter};
 pub const FILE: &str = ".lapsewerk-analysis.json";
 
 /// Bumped when what an analysis holds or means changes: older files are measured anew.
-const VERSION: u64 = 5;
+const VERSION: u64 = 6;
 
 /// A fingerprint of a photo's bytes: all of them up to 1 MB, else 64 pieces of 16 KB
 /// spread over the file (a raw's sensor data included; about 1 MB read). A photo changed in
@@ -141,7 +141,7 @@ fn compare_frames(new: &[String], old: &[String], clipped: &[Option<f32>]) -> (V
 /// What the analysis depends on besides the keyframes: the version, the measuring settings and
 /// the photos.
 fn photos_text(seq: &Sequence, opts: &MeasureSettings) -> String {
-    let mut text = setup_text(opts, seq.lens_vignette());
+    let mut text = setup_text(opts, seq);
     for p in photo_prints(seq) {
         text.push(' ');
         text.push_str(&p);
@@ -150,9 +150,9 @@ fn photos_text(seq: &Sequence, opts: &MeasureSettings) -> String {
 }
 
 /// The version and the measuring settings an analysis was made with.
-fn setup_text(opts: &MeasureSettings, lens_vignette: bool) -> String {
+fn setup_text(opts: &MeasureSettings, seq: &Sequence) -> String {
     format!(
-        "v{VERSION} {} {} edge {} reference {:?} stabilize {} lens {}{}",
+        "v{VERSION} {} {} edge {} reference {:?} stabilize {} lens {}{}{}",
         env!("CARGO_PKG_VERSION"),
         build_print(),
         opts.edge,
@@ -161,7 +161,18 @@ fn setup_text(opts: &MeasureSettings, lens_vignette: bool) -> String {
         // The lens database in use: another one corrects the frames otherwise (measured anew, not
         // taken for edited keyframes).
         lapsewerk_develop::lens_db::words(),
-        if lens_vignette { " with vignetting" } else { "" }
+        if seq.lens_vignette() {
+            " with vignetting"
+        } else {
+            ""
+        },
+        // A camera profile, by its file and content: another one (or the same file changed) develops
+        // the frames otherwise. None chosen: as before.
+        seq.camera_profile().map_or_else(String::new, |p| format!(
+            " camera profile {} {}",
+            p.path.display(),
+            p.print()
+        ))
     )
 }
 
@@ -194,7 +205,7 @@ fn photo_prints(seq: &Sequence) -> Vec<String> {
 /// Which photos changed since the analysis `cached` (by frame), when it was measured the same way
 /// (version, settings) from as many photos; `None` otherwise (all are measured again then).
 fn changed_photos(cached: &Value, seq: &Sequence, opts: &MeasureSettings) -> Option<Vec<bool>> {
-    let setup = lapsewerk_video::frames::fingerprint(&setup_text(opts, seq.lens_vignette()));
+    let setup = lapsewerk_video::frames::fingerprint(&setup_text(opts, seq));
     if cached.get("setup").and_then(Value::as_str) != Some(setup.as_str()) {
         return None;
     }
@@ -222,7 +233,7 @@ fn changed_photos(cached: &Value, seq: &Sequence, opts: &MeasureSettings) -> Opt
 
 /// Why an analysis kept from before no longer holds for the photos (said before measuring all).
 fn why_measured_again(cached: &Value, seq: &Sequence, opts: &MeasureSettings) -> String {
-    let setup = lapsewerk_video::frames::fingerprint(&setup_text(opts, seq.lens_vignette()));
+    let setup = lapsewerk_video::frames::fingerprint(&setup_text(opts, seq));
     if cached
         .get("setup")
         .and_then(Value::as_str)
@@ -282,6 +293,7 @@ pub fn analyse_cached(
         .filter(|a| a.as_shot.stops.len() == seq.len())
     {
         rep.note("analysis:      as measured before (the photos and keyframes are unchanged)");
+        crate::use_steady_hs_ranges(seq, plan, &a, rep);
         return Ok(a);
     }
     let frames = frame_keys(seq, plan);
@@ -413,10 +425,7 @@ pub fn analyse_cached(
         o.insert("photos".into(), Value::String(photos));
         o.insert(
             "setup".into(),
-            Value::String(lapsewerk_video::frames::fingerprint(&setup_text(
-                opts,
-                seq.lens_vignette(),
-            ))),
+            Value::String(lapsewerk_video::frames::fingerprint(&setup_text(opts, seq))),
         );
         o.insert(
             "photoPrints".into(),
@@ -981,6 +990,7 @@ fn to_json(a: &Analysis) -> Value {
             "tiles": p.tiles.iter().map(|t| opts(t)).collect::<Vec<_>>(),
             "sizes": p.sizes.iter().map(|s| s.map_or(Value::Null, |(w, h)| json!([w, h]))).collect::<Vec<_>>(),
             "clipped": p.clipped.iter().map(|c| c.map_or(Value::Null, |c| num(f64::from(c)))).collect::<Vec<_>>(),
+            "ranges": p.ranges.iter().map(|r| r.map_or(Value::Null, |r| json!([num(f64::from(r.lo)), num(f64::from(r.hi))]))).collect::<Vec<_>>(),
             "seconds": p.time.as_secs_f64(),
         },
     })
@@ -1066,6 +1076,25 @@ fn from_json(v: &Value) -> Option<Analysis> {
             .iter()
             .map(|c| c.as_f64().map(|c| c as f32))
             .collect(),
+        // (missing in an analysis without them: its frames are measured again for them)
+        ranges: s
+            .get("ranges")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .map(|r| {
+                        let r = r.as_array()?;
+                        let (lo, hi) = (r.first()?.as_f64()?, r.get(1)?.as_f64()?);
+                        (lo.is_finite() && hi.is_finite() && lo.abs() <= 64.0 && hi.abs() <= 64.0).then_some(
+                            FrameRange {
+                                lo: lo as f32,
+                                hi: hi as f32,
+                            },
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         time: Duration::from_secs_f64(s.get("seconds")?.as_f64()?.max(0.0)),
     };
     let a = Analysis {
@@ -1557,6 +1586,7 @@ mod tests {
         assert_eq!(b.as_shot.tiles, a.as_shot.tiles);
         assert_eq!(b.as_shot.sizes, a.as_shot.sizes);
         assert_eq!(b.as_shot.clipped, a.as_shot.clipped);
+        assert_eq!(b.as_shot.ranges, a.as_shot.ranges);
         assert_eq!(b.motion, a.motion);
         assert!(b.scene[1].is_nan() && (b.scene[0] - -1.5).abs() < 1e-12);
         assert_eq!(b.video_trend, a.video_trend);
@@ -1581,6 +1611,7 @@ mod tests {
                 thumbs: Vec::new(),
                 sizes: vec![Some((900, 600)), None],
                 clipped: vec![Some(0.25), None],
+                ranges: vec![Some(FrameRange { lo: -5.5, hi: 2.25 }), None],
                 time: Duration::from_secs(3),
             },
             compensated: vec![Some(-1.5), None],

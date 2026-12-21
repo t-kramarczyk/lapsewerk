@@ -2226,6 +2226,9 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
     // Dust the preview's corrections found while its removal is off: pointed out at its switch.
     let dust_seen = p.dust_known.filter(|n| *n > 0);
     let mut lens_vignette_to = None;
+    // The camera profiles installed for the series' camera, and the one chosen.
+    let camera_profiles = p.camera_profiles.clone();
+    let mut camera_profile_to: Option<Option<std::path::PathBuf>> = None;
     let column = 780.0f32.min(ui.available_width());
     let pad = ((ui.available_width() - column) / 2.0).max(0.0);
     egui::ScrollArea::vertical()
@@ -2368,6 +2371,43 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
                             lens_vignette_to = Some(on);
                         }
                         ui.label(theme::small(t.lens_vignette_hint));
+                        ui.add_space(4.0);
+                    }
+                    // Only when raw software installed profiles for this camera.
+                    if !camera_profiles.is_empty() {
+                        let chosen = f.camera_profile.clone();
+                        let shown = chosen
+                            .as_ref()
+                            .map(|c| {
+                                camera_profiles.iter().find(|p| &p.path == c).map_or_else(
+                                    || {
+                                        c.file_stem()
+                                            .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+                                    },
+                                    |p| p.name.clone(),
+                                )
+                            })
+                            .unwrap_or_else(|| t.camera_profile_default.to_owned());
+                        ui.horizontal(|ui| {
+                            ui.label(t.camera_profile);
+                            egui::ComboBox::from_id_salt("camera_profile")
+                                .selected_text(shown)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(chosen.is_none(), t.camera_profile_default)
+                                        .clicked()
+                                    {
+                                        camera_profile_to = Some(None);
+                                    }
+                                    for cp in &camera_profiles {
+                                        let on = chosen.as_ref() == Some(&cp.path);
+                                        if ui.selectable_label(on, cp.name.as_str()).clicked() {
+                                            camera_profile_to = Some(Some(cp.path.clone()));
+                                        }
+                                    }
+                                });
+                        });
+                        ui.label(theme::small(t.camera_profile_hint));
                         ui.add_space(4.0);
                     }
                     // The brightness shaped by hand, on the curve (as a holy-grail curve).
@@ -2653,6 +2693,9 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
         });
     if let Some(on) = lens_vignette_to {
         app.set_lens_vignette(on);
+    }
+    if let Some(path) = camera_profile_to {
+        app.set_camera_profile(path);
     }
 }
 

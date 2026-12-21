@@ -143,6 +143,9 @@ pub struct RenderArgs {
     pub photos: String,
     /// A lens database's profile evens the vignetting too (`--lens-vignette`; in the fingerprint).
     pub lens_vignette: bool,
+    /// The DCP camera profile the frames develop with (`--camera-profile`; in the fingerprint with
+    /// its content); `None`: the camera look.
+    pub camera_profile: Option<PathBuf>,
     pub video: VideoSettings,
     /// No `--size`: landscape or portrait UHD, following the frames.
     pub auto_size: bool,
@@ -284,7 +287,7 @@ pub fn pick_frames(found: Vec<PathBuf>) -> (Vec<PathBuf>, usize) {
 }
 
 /// How a sequence is opened.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct OpenSettings {
     /// Frame whose camera look every frame is developed with; `None`: each frame's own.
     pub look: Option<usize>,
@@ -292,6 +295,9 @@ pub struct OpenSettings {
     pub hot_pixels: bool,
     /// A lens database's profile corrects the vignetting too (`--lens-vignette`).
     pub lens_vignette: bool,
+    /// Develop every frame with this DCP camera profile (`--camera-profile`) instead of the camera
+    /// look; `None`: the camera look (the default).
+    pub camera_profile: Option<PathBuf>,
 }
 
 impl Default for OpenSettings {
@@ -300,6 +306,7 @@ impl Default for OpenSettings {
             look: Some(0),
             hot_pixels: true,
             lens_vignette: false,
+            camera_profile: None,
         }
     }
 }
@@ -316,6 +323,27 @@ pub fn open(
 ) -> Result<(Sequence, DevelopPlan), String> {
     let mut seq = Sequence::open(files).map_err(|e| e.to_string())?;
     seq.set_lens_vignette(opts.lens_vignette);
+    match &opts.camera_profile {
+        Some(path) => {
+            let p = seq.use_camera_profile(path).map_err(|e| e.to_string())?;
+            let (make, model) = seq.camera();
+            rep.note(&format!(
+                "colour:        DCP camera profile {} ({}){}",
+                p.name,
+                p.path.display(),
+                if p.fits(&make, &model) {
+                    String::new()
+                } else {
+                    format!(
+                        "; made for the {}, not for this camera ({})",
+                        p.camera_model,
+                        lapsewerk_develop::camera_profile::camera_words(&make, &model)
+                    )
+                }
+            ));
+        }
+        None => rep.note("colour:        camera look (no DCP camera profile chosen)"),
+    }
     if !seq.skipped().is_empty() {
         let names: Vec<String> = seq
             .skipped()
@@ -354,10 +382,16 @@ pub fn open(
         rep.note(&format!(
             "look:          {}",
             match chosen {
+                _ if seq.camera_profile().is_some() => {
+                    "the DCP camera profile's colours for every frame (keyframes add their edits on top)".into()
+                }
                 OneLook::Fitted(i) => format!(
                     "the camera's colours, fitted on frame {} (from 1), for every frame (keyframes add their edits on top)",
                     i + 1
                 ),
+                OneLook::TooDark => {
+                    "one for every frame: the raws' colour, no camera look fitted (the camera's JPEGs are too dark to fit to)".into()
+                }
                 OneLook::Unfitted => "one for every frame: the raws' colour, no camera look fitted".into(),
             }
         ));
@@ -671,7 +705,7 @@ pub(crate) fn analyse_reusing(
         lapsewerk_core::daynight::SCENE_SMOOTHING,
         2,
     );
-    Ok(Analysis {
+    let a = Analysis {
         scene,
         video_trend,
         exif_ramp,
@@ -682,7 +716,46 @@ pub(crate) fn analyse_reusing(
         corrections,
         motion,
         edits,
-    })
+    };
+    use_steady_hs_ranges(seq, plan, &a, rep);
+    Ok(a)
+}
+
+/// Gives every frame of `seq` the tonal range its Highlights work in, evened over time from what the
+/// analysis measured ([`lapsewerk_develop::steady_hs_ranges`]), and says so when a keyframe uses
+/// Highlights (else the ranges change nothing).
+pub(crate) fn use_steady_hs_ranges(seq: &mut Sequence, plan: &DevelopPlan, a: &Analysis, rep: &dyn Reporter) {
+    let measured = &a.as_shot.ranges;
+    if measured.len() != seq.len() {
+        seq.use_hs_ranges(Vec::new());
+        return;
+    }
+    let steady = lapsewerk_develop::steady_hs_ranges(measured, plan.keyframes());
+    let used = plan
+        .keyframes()
+        .iter()
+        .any(|&k| lapsewerk_develop::highlights_use_range(&plan.settings(k, 0.0)));
+    if used {
+        // how much the range's width moves from frame to frame (median), measured and evened
+        let moves = |v: &[Option<lapsewerk_develop::FrameRange>]| {
+            let mut d: Vec<f64> = v
+                .windows(2)
+                .filter_map(|w| match w {
+                    [Some(a), Some(b)] => Some(f64::from(((b.hi - b.lo) - (a.hi - a.lo)).abs())),
+                    _ => None,
+                })
+                .collect();
+            d.sort_by(f64::total_cmp);
+            d.get(d.len() / 2).copied().unwrap_or(0.0)
+        };
+        rep.note(&format!(
+            "highlights:    in each frame's tonal range evened over {} frames (its width moves {:.3} stops a frame, evened {:.4}); keyframes keep their own",
+            lapsewerk_develop::HS_RANGE_FRAMES,
+            moves(measured),
+            moves(&steady)
+        ));
+    }
+    seq.use_hs_ranges(steady);
 }
 
 /// Deflicker parameters for a smoothing of `smoothing` frames (1..60; `None`: the default).

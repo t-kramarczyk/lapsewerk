@@ -113,6 +113,11 @@ options:
   --skip-last N        leave out the folder's last N photos
   --lens-vignette      with a lens profile from the lens database: even the corners' vignetting too
                        (by default only the distortion is corrected)
+  --camera-profile P   develop every frame with a DCP camera profile instead of the camera look (the
+                       default): a profile's name as --camera-profiles lists it (case doesn't matter),
+                       or the path of a .dcp file; it changes the colours of all frames
+  --camera-profiles    list the DCP camera profiles installed for the series' camera (by raw software
+                       on this computer) and end
   --reference X,Y,W,H  measure brightness for deflicker only in this part of the frame, as fractions
                        of the developed frame from the left and top: 0,0,1,0.4 is the upper 40 %
                        (the sky, without people, traffic or water moving below it)
@@ -226,6 +231,11 @@ struct Args {
     skip: (usize, usize),
     /// A lens database's profile corrects the vignetting too (`--lens-vignette`).
     lens_vignette: bool,
+    /// `--camera-profile`: a profile's name or a `.dcp` file as given, the file once resolved
+    /// ([`camera_profile_chosen`]).
+    camera_profile: Option<String>,
+    /// `--camera-profiles`: list the camera profiles for the series and end.
+    list_camera_profiles: bool,
     render: Option<RenderArgs>,
 }
 
@@ -298,8 +308,12 @@ fn main() -> ExitCode {
     }
     let rest = args.get(1..).unwrap_or_default();
     let result = match args.first().map(String::as_str) {
-        Some("analyze") => parse(rest, false).and_then(|a| run(&a)),
-        Some("render") => parse(rest, true).and_then(|a| run(&a)),
+        Some("analyze") => parse(rest, false)
+            .and_then(camera_profile_chosen)
+            .and_then(|a| a.map_or(Ok(()), |a| run(&a))),
+        Some("render") => parse(rest, true)
+            .and_then(camera_profile_chosen)
+            .and_then(|a| a.map_or(Ok(()), |a| run(&a))),
         Some("bench") => bench::run(rest),
         Some("import") => import(rest),
         Some("calibrate") => calibrate(rest),
@@ -497,6 +511,8 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
     let mut look = Some(0);
     let mut skip = (0_usize, 0_usize);
     let mut lens_vignette = false;
+    let mut camera_profile = None;
+    let mut list_camera_profiles = false;
     let mut hot_pixels = true;
     let mut write_keyframes = false;
     let mut reference = None;
@@ -571,6 +587,8 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
             }
             "--per-frame-look" => look = None,
             "--lens-vignette" => lens_vignette = true,
+            "--camera-profile" => camera_profile = Some(value("--camera-profile")?.clone()),
+            "--camera-profiles" => list_camera_profiles = true,
             "--skip-first" => {
                 skip.0 = value("--skip-first")?
                     .parse()
@@ -1056,6 +1074,7 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
             out,
             photos: String::new(),
             lens_vignette,
+            camera_profile: None,
             auto_size: size.is_none() || fit_orientation,
             position,
             deflicker,
@@ -1140,8 +1159,87 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
         frame_name,
         skip,
         lens_vignette,
+        camera_profile,
+        list_camera_profiles,
         render,
     })
+}
+
+/// `--camera-profiles` and `--camera-profile`: the profiles for the series' camera listed (then
+/// `None`: done), or the one asked for resolved to its file, in the render's settings too.
+fn camera_profile_chosen(mut args: Args) -> Result<Option<Args>, String> {
+    if !args.list_camera_profiles && args.camera_profile.is_none() {
+        return Ok(Some(args));
+    }
+    let given = args.camera_profile.clone().unwrap_or_default();
+    // A file given: no search needed.
+    let as_file = Path::new(&given);
+    let path = if !args.list_camera_profiles && as_file.is_file() {
+        std::path::absolute(as_file).unwrap_or_else(|_| as_file.to_path_buf())
+    } else if !args.list_camera_profiles
+        && (given.contains(std::path::MAIN_SEPARATOR)
+            || given.contains('/')
+            || Path::new(&given)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("dcp")))
+    {
+        return Err(format!("--camera-profile {given}: no such file"));
+    } else {
+        // The series' camera, from its first photo kept.
+        let files = lapsewerk_studio::frame_files(&args.folder)?.files;
+        let first = files
+            .get(args.skip.0)
+            .ok_or("--skip-first leaves no photo")?
+            .clone();
+        let seq = lapsewerk_develop::Sequence::open(&[first]).map_err(|e| e.to_string())?;
+        let (make, model) = seq.camera();
+        let camera = lapsewerk_develop::camera_profile::camera_words(&make, &model);
+        let found = seq.camera_profiles();
+        if args.list_camera_profiles {
+            if found.is_empty() {
+                println!(
+                    "camera profiles: none installed for the {} (a .dcp file can be given with --camera-profile PATH)",
+                    if camera.is_empty() {
+                        "unnamed camera"
+                    } else {
+                        camera.as_str()
+                    }
+                );
+            } else {
+                println!(
+                    "camera profiles for the {camera} (--camera-profile NAME; without it: the camera look):"
+                );
+                let wide = found.iter().map(|p| p.name.chars().count()).max().unwrap_or(0);
+                for p in &found {
+                    println!("  {:wide$}  {}", p.name, p.path.display());
+                }
+            }
+            return Ok(None);
+        }
+        match lapsewerk_develop::camera_profile::named(&found, &given) {
+            Some(p) => p.path.clone(),
+            None if found.is_empty() => {
+                return Err(format!(
+                    "--camera-profile {given}: no camera profiles are installed for the {camera}; give a .dcp file's path"
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "--camera-profile {given}: no camera profile of that name for the {camera}; installed: {}",
+                    found
+                        .iter()
+                        .map(|p| p.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+        }
+    };
+    if let Some(r) = args.render.as_mut() {
+        r.camera_profile = Some(path.clone());
+    }
+    args.camera_profile = Some(path.to_string_lossy().into_owned());
+    Ok(Some(args))
 }
 
 /// `lapsewerk import <folder>`: the project file from the frames' metadata (no rendering).
@@ -1648,6 +1746,7 @@ fn run(args: &Args) -> Result<(), String> {
         look: args.look,
         hot_pixels: args.hot_pixels,
         lens_vignette: args.lens_vignette,
+        camera_profile: args.camera_profile.as_ref().map(PathBuf::from),
     };
     let (mut seq, mut plan) = lapsewerk_studio::open(&files, &open, &console)?;
     // Auto transition, as the app does it: keyframes made and never edited follow the edited ones.

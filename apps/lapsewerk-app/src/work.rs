@@ -110,6 +110,8 @@ pub struct Opened {
     pub seq: Sequence,
     pub plan: DevelopPlan,
     pub timing: Option<Timing>,
+    /// The DCP camera profiles installed for the series' camera.
+    pub camera_profiles: Vec<lapsewerk_develop::camera_profile::FoundProfile>,
 }
 
 /// How a task ended.
