@@ -2393,7 +2393,7 @@ pub fn steady_hs_ranges(measured: &[Option<FrameRange>], keyframes: &[usize]) ->
     lo.iter()
         .zip(&hi)
         .map(|(&lo, &hi)| {
-            (lo.is_finite() && hi.is_finite()).then(|| FrameRange {
+            (lo.is_finite() && hi.is_finite()).then_some(FrameRange {
                 lo: lo as f32,
                 hi: hi as f32,
             })
@@ -2421,10 +2421,11 @@ fn steady(v: &[f64], keyframes: &[usize]) -> Vec<f64> {
             }
             w.sort_by(f64::total_cmp);
             let m = w.len() / 2;
+            let at = |k: usize| w.get(k).copied().unwrap_or(f64::NAN);
             if w.len() % 2 == 1 {
-                w[m]
+                at(m)
             } else {
-                f64::midpoint(w[m - 1], w[m])
+                f64::midpoint(at(m.saturating_sub(1)), at(m))
             }
         })
         .collect();
@@ -2433,7 +2434,7 @@ fn steady(v: &[f64], keyframes: &[usize]) -> Vec<f64> {
         .map(|i| {
             let (mut sum, mut weight) = (0.0, 0.0);
             for j in window(i) {
-                let x = median[j];
+                let x = median.get(j).copied().unwrap_or(f64::NAN);
                 if x.is_finite() {
                     let w = (half + 1 - i.abs_diff(j)) as f64;
                     sum += w * x;
@@ -2450,7 +2451,7 @@ fn steady(v: &[f64], keyframes: &[usize]) -> Vec<f64> {
         .copied()
         .filter(|&k| k < n)
         .filter_map(|k| {
-            let d = v[k] - smooth[k];
+            let d = v.get(k).copied().unwrap_or(f64::NAN) - smooth.get(k).copied().unwrap_or(f64::NAN);
             d.is_finite().then_some((k, d))
         })
         .collect();
@@ -2462,7 +2463,7 @@ fn steady(v: &[f64], keyframes: &[usize]) -> Vec<f64> {
         }
     };
     let mut out = smooth;
-    for i in 0..n {
+    for (i, o) in out.iter_mut().enumerate() {
         let before = keys.iter().rev().find(|(k, _)| *k <= i);
         let after = keys.iter().find(|(k, _)| *k > i);
         let over = match (before, after) {
@@ -2476,7 +2477,7 @@ fn steady(v: &[f64], keyframes: &[usize]) -> Vec<f64> {
         if let Some(&(b, d)) = after {
             offset += d * fade(b - i, over);
         }
-        out[i] += offset;
+        *o += offset;
     }
     out
 }

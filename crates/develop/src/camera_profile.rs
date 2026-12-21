@@ -279,7 +279,10 @@ mod tests {
         );
         assert!(named(&found, "Vivid").is_none());
         // the maker inside the model, as some cameras record it
-        assert_eq!(find_in(&[system.clone()], "Testmaker", "Testmaker TM-1").len(), 3);
+        assert_eq!(
+            find_in(std::slice::from_ref(&system), "Testmaker", "Testmaker TM-1").len(),
+            3
+        );
         // another camera, or none known: nothing
         assert!(find_in(&[user.clone(), system.clone()], "Testmaker", "TM-3").is_empty());
         assert!(find_in(&[user.clone(), system.clone()], "", "").is_empty());
