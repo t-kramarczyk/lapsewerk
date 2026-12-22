@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use lapsewerk_core::exposure::Exposure;
 use lapsewerk_core::keyframes::{self, Curves, Interpolation, Keyframe};
@@ -21,6 +21,7 @@ pub mod camera_profile;
 pub mod lens_db;
 pub mod masks;
 pub mod project;
+pub mod xmp_profile;
 
 use lightcraft_engine::Session;
 use lightcraft_engine::catalog::{Photo, PhotoId, Source};
@@ -284,6 +285,25 @@ fn too_dark_to_fit(jpeg: &lightcraft_raster::Rgba8) -> bool {
     sum / (jpeg.data.len() as f64) < LOOK_DARKEST_L
 }
 
+/// The as-shot white balance (temperature, tint, whole numbers) of a raw with colour tags `colour` and
+/// white-balance multipliers `gains`, read through camera profile `profile`'s matrices as LightCraft's
+/// decoder reads it under that profile; `None` when it has no Kelvin value.
+fn as_shot_through(
+    profile: &lightcraft_raw::dcp::DcpProfile,
+    colour: &lightcraft_raw::ColorData,
+    gains: Option<[f32; 3]>,
+) -> Option<(f64, f64)> {
+    let colour = profile.applied_to(colour);
+    // samples balanced before they reached the decoder (Sony M / S ARWs): the white they were balanced to
+    let gains = colour
+        .balanced_with
+        .filter(|m| m.iter().all(|v| *v > 0.0 && v.is_finite()))
+        .or(gains);
+    let xy = lightcraft_raw::color::as_shot_white_of(&colour, gains);
+    let (temp, tint) = lightcraft_color::cct::xy_to_temp_tint(xy);
+    (temp.is_finite() && tint.is_finite()).then(|| (temp.round(), tint.round()))
+}
+
 /// A sequence of frames open in a LightCraft session.
 pub struct Sequence {
     session: Session,
@@ -304,6 +324,9 @@ pub struct Sequence {
     camera_profile: Option<(String, camera_profile::CameraProfile)>,
     /// Each frame's own profile setting before the camera profile was chosen: what its sidecar keeps.
     own_profiles: Vec<String>,
+    /// Each frame's as-shot white balance (temperature, tint) read through the chosen camera profile's
+    /// matrices ([`Self::profile_as_shot`]), once read.
+    profile_as_shot: Mutex<BTreeMap<usize, Option<(f64, f64)>>>,
     /// The tonal range each frame's Highlights work in ([`Self::use_hs_ranges`]); empty: each frame's own.
     hs_ranges: Vec<Option<FrameRange>>,
 }
@@ -394,6 +417,7 @@ impl Sequence {
             lens_vignette: false,
             camera_profile: None,
             own_profiles: Vec::new(),
+            profile_as_shot: Mutex::new(BTreeMap::new()),
             hs_ranges: Vec::new(),
         })
     }
@@ -676,6 +700,10 @@ impl Sequence {
                 .collect();
         }
         self.session.media.camera_profiles.insert(id.clone(), loaded);
+        self.profile_as_shot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         // In the session's catalog (in memory, nothing is written): LightCraft decodes each photo's source,
         // measures its white and makes its render jobs from the catalog's settings.
         for &photo in &self.photos {
@@ -798,6 +826,16 @@ impl Sequence {
         if let Some((id, _)) = &self.camera_profile {
             d.profile.id.clone_from(id);
         }
+        // Under a camera profile the frame is developed with the profile's matrices, which read the
+        // camera's as-shot white as another temperature than the camera's own scale does (a Sony A7 IV:
+        // 5265 K / +16 instead of 4728 K / +7). "As shot" must be that white, as the render takes it.
+        let mut info = info;
+        if info.raw
+            && !info.relative_wb
+            && let Some((temp, tint)) = self.profile_as_shot(frame)
+        {
+            (info.as_shot_temp, info.as_shot_tint) = (temp, tint);
+        }
         lightcraft_engine::pipeline::local::normalize_wb(&mut d, &info);
         if d.wb.mode == WbMode::AsShot {
             d.wb.temp = info.as_shot_temp;
@@ -805,6 +843,30 @@ impl Sequence {
         }
         d.wb.mode = WbMode::Custom;
         Ok(d)
+    }
+
+    /// `frame`'s as-shot white balance (temperature, tint, whole numbers) read through the chosen camera
+    /// profile's matrices, as LightCraft's decoder reads it when it develops the frame with that profile
+    /// (`files::load`: the profile's colour model on the file's multipliers). `None` without a camera
+    /// profile or when the file's header cannot be read. Read once a frame.
+    fn profile_as_shot(&self, frame: usize) -> Option<(f64, f64)> {
+        let (id, _) = self.camera_profile.as_ref()?;
+        let mut known = self
+            .profile_as_shot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(v) = known.get(&frame) {
+            return *v;
+        }
+        let read = || {
+            let profile = self.session.media.camera_profiles.get(id)?;
+            let bytes = std::fs::read(&self.frames.get(frame)?.path).ok()?;
+            let raw = lightcraft_raw::probe_info(&bytes).ok()?;
+            as_shot_through(&profile.profile, &raw.color, raw.wb_multipliers)
+        };
+        let v = read();
+        known.insert(frame, v);
+        v
     }
 
     /// A keyframe on `frame` holding every numeric control of its [`Self::settings`].
@@ -1417,6 +1479,9 @@ impl Sequence {
         // LightCraft's exports shrink with Lanczos-3; its negative lobes in linear light ring bright lights
         // (city lights, planets) with black. The area box never goes negative (LightCraft patch).
         job.request.downscale = lightcraft_engine::pipeline::Downscale::Area;
+        // Saturated colours (a turquoise lake, a bright blue sky) eased into the output gamut instead of held
+        // on its edge, where a smooth area shows a flat channel at 0 or white (LightCraft patch).
+        job = job.with_soft_gamut(true);
         // LightCraft loads anything over 2560 px at the sensor's full size (33 MP for the A7 IV) and
         // develops all of it; a video frame needs a third of that. Load at the size the output needs
         // instead (its source level's rule, `source_edge_needed`, with the actual output size). The
@@ -2720,6 +2785,48 @@ mod tests {
         assert_ne!(q.print(), p.print());
         assert!(seq.settings(0).unwrap().profile.id.ends_with(&q.print()));
         assert_eq!(seq.with_own_profile(0, seq.settings(0).unwrap()).profile.id, own);
+    }
+
+    #[test]
+    fn as_shot_is_read_through_the_camera_profiles_matrices() {
+        use lightcraft_raw::dcp::DcpProfile;
+        // XYZ to camera RGB as sRGB's: D65 is the camera neutral (1, 1, 1).
+        let srgb = lightcraft_raw::Mat3([
+            [3.2406, -1.5372, -0.4986],
+            [-0.9689, 1.8758, 0.0415],
+            [0.0557, -0.2040, 1.0570],
+        ]);
+        let profile = |m| DcpProfile {
+            name: "Mine".into(),
+            camera_model: "Testmaker TM-1".into(),
+            color: lightcraft_raw::ColorData {
+                illuminant: [21, 0],
+                color_matrix: [Some(m), None],
+                ..Default::default()
+            },
+        };
+        // The file's own tags do not count: the profile's matrices read its multipliers.
+        let own = lightcraft_raw::ColorData::default();
+        let (t, tint) = as_shot_through(&profile(srgb), &own, Some([1.0, 1.0, 1.0])).unwrap();
+        assert!((t - 6504.0).abs() <= 20.0 && tint.abs() <= 10.0, "{t} {tint}");
+        // More red gain: a bluer light; a profile whose camera sees red stronger reads it bluer still.
+        let (cool, _) = as_shot_through(&profile(srgb), &own, Some([1.3, 1.0, 0.8])).unwrap();
+        assert!(cool > t + 500.0, "{cool}");
+        let mut redder = srgb;
+        redder.0[0] = redder.0[0].map(|v| v * 1.3);
+        let (bluer, _) = as_shot_through(&profile(redder), &own, Some([1.3, 1.0, 0.8])).unwrap();
+        assert!(bluer > cool + 500.0, "{bluer} {cool}");
+        // Whole numbers, as LightCraft's decoder gives them.
+        assert_eq!(bluer.fract(), 0.0);
+        // Samples balanced before decoding: the white they were balanced to.
+        let balanced = lightcraft_raw::ColorData {
+            balanced_with: Some([1.0, 1.0, 1.0]),
+            ..Default::default()
+        };
+        assert_eq!(
+            as_shot_through(&profile(srgb), &balanced, Some([1.3, 1.0, 0.8])),
+            Some((t, tint))
+        );
     }
 
     #[test]

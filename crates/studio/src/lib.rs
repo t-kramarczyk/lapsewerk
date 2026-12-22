@@ -298,6 +298,9 @@ pub struct OpenSettings {
     /// Develop every frame with this DCP camera profile (`--camera-profile`) instead of the camera
     /// look; `None`: the camera look (the default).
     pub camera_profile: Option<PathBuf>,
+    /// The camera look asked for by name (`--camera-profile camera-look`, over a project's
+    /// profile): the log says so instead of "no profile chosen".
+    pub camera_look_asked: bool,
 }
 
 impl Default for OpenSettings {
@@ -307,6 +310,7 @@ impl Default for OpenSettings {
             hot_pixels: true,
             lens_vignette: false,
             camera_profile: None,
+            camera_look_asked: false,
         }
     }
 }
@@ -341,7 +345,17 @@ pub fn open(
                     )
                 }
             ));
+            // After the line naming the profile, which it is about.
+            if !lapsewerk_develop::camera_profile::brightness_matched(p.own_tone, &make, &model) {
+                rep.note(&format!(
+                    "colour:        the profile's brightness is not matched for the {} yet (it has no tone curve of its own, and no exposure offset is measured for this camera): it can look darker than the camera look",
+                    lapsewerk_develop::camera_profile::camera_words(&make, &model)
+                ));
+            }
         }
+        None if opts.camera_look_asked => rep.note(
+            "colour:        camera look, asked for with --camera-profile camera-look (a profile the project had is left out on purpose)",
+        ),
         None => rep.note("colour:        camera look (no DCP camera profile chosen)"),
     }
     if !seq.skipped().is_empty() {
@@ -1527,12 +1541,14 @@ pub fn correct(
     } else {
         // As bright as the camera exposed, only smoothed: the steps undone, their course kept.
         let ramp = a.ramp_trend();
-        if range(&ramp) > 0.5 {
-            rep.note(&format!(
+        rep.note(&if range(&ramp) > 0.5 {
+            format!(
                 "exposure:      as the camera exposed it (no --keep-light): its steps smoothed, its {:.1} stops of following the light kept",
                 range(&ramp)
-            ));
-        }
+            )
+        } else {
+            "exposure:      as the camera exposed it (no --keep-light): its steps smoothed".to_owned()
+        });
         for (o, t) in brighten.iter_mut().zip(&ramp) {
             *o -= t;
         }

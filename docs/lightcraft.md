@@ -1,8 +1,8 @@
 # LightCraft integration
 
 Lapsewerk develops frames with [LightCraft](https://github.com/storytold/lightcraft) (MIT OR Apache-2.0),
-used as a git dependency pinned to one commit of [`t-kramarczyk/lightcraft-lapsewerk`](https://github.com/t-kramarczyk/lightcraft-lapsewerk) (upstream
-`fdcfc4e5a`, 22.11.2026, plus additive patches, see its `LAPSEWERK.md`). Cargo fetches it with the git CLI (`.cargo/config.toml`).
+used as a git dependency pinned to one commit of [`t-kramarczyk/lightcraft-lapsewerk`](https://github.com/t-kramarczyk/lightcraft-lapsewerk) (`b851bad`:
+upstream `db37923ad` of 21.12.2026 plus additive patches, see its `LAPSEWERK.md`). Cargo fetches it with the git CLI (`.cargo/config.toml`).
 
 ## What is used
 
@@ -29,6 +29,13 @@ Nothing is written by these calls: no LightCraft library, no sidecars.
   into a sidecar.
 - **White balance.** Keyframes take white balance as explicit Kelvin/tint; "as shot" would follow the camera's
   auto white balance frame by frame and flicker.
+- **White balance under a camera profile.** With a DCP chosen (`--camera-profile`), LightCraft develops each frame
+  through the profile's matrices: a Kelvin/tint is turned into the camera neutral by them (`CameraColor`,
+  `color::rebalance`, DNG spec chapter 6), and its decoder reads "as shot" through them too. `Session::source_info`
+  gives the as-shot white of the camera's own scale until a frame has been decoded with the profile (a Sony A7 IV:
+  4728 K / +7 against 5262 K / +16 through its standard DCP), so `Sequence::settings` reads it from the file itself
+  (`lightcraft_raw::probe_info`, `DcpProfile::applied_to`, `color::as_shot_white_of`, once a frame) before it
+  makes "as shot" explicit.
 - **Process versions.** New settings take LightCraft's latest process (V10 since the 2026-11 update; 0.1.0 rendered
   with V2). Settings saved with LightCraft's full JSON keep theirs; `crs:` keyframes and frames without a sidecar
   take the latest. `Sequence::plan_of` puts every keyframe on the newest process among them (`one_process`), so a

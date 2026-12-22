@@ -4,7 +4,7 @@ A time-lapse workshop for macOS and Linux: keyframes, exposure ramps (day ↔ ni
 raw development by [LightCraft](https://github.com/storytold/lightcraft). Free, no subscription.
 [Deutsch](README.md)
 
-> Status: pre-release (0.3). Changes: [CHANGELOG.md](CHANGELOG.md) (German).
+> Status: pre-release (0.4). Changes: [CHANGELOG.md](CHANGELOG.md) (German).
 
 ![Projects](docs/screenshots/en/start.png)
 ![Analysis of a day-to-night series](docs/screenshots/en/step2.png)
@@ -39,7 +39,8 @@ The app leads through six steps, in German or English:
    values: look, crop, straightening, masks) are read and blend from keyframe to keyframe.
 4. **Polish**: deflicker in two passes (the second measures the finished frames), how much of the real change of
    light stays from day to night, a hand-drawn brightness curve, stabilizing, camera moves, dust, denoise, astro
-   (dim stars, take out light pollution, star trails).
+   (dim stars, take out light pollution, star trails), and the colour profile (the camera look, or a DCP profile
+   installed by raw software).
 5. **Preview**: play, before/after, a quick test video.
 6. **Export**: ProRes 422 HQ / 4444, HEVC, TIFF, DPX, OpenEXR, HDR (PQ, HLG), timecode with drop frame; resumable,
    with checksums and an `INFO.txt` for the edit; sharpened lightly at the video's size (no rings around stars), and
@@ -54,6 +55,8 @@ lapsewerk import ~/Pictures/Sequence          # frames, interval, gaps, exposure
 lapsewerk analyze ~/Pictures/Sequence --csv analysis.csv
 lapsewerk render ~/Pictures/Sequence --out film.mov --codec hevc --verify
 lapsewerk render ~/Pictures/Sequence --from-project   # exactly as set in the app
+lapsewerk --camera-profiles ~/Pictures/Sequence       # colour profiles installed for the camera
+lapsewerk render ~/Pictures/Sequence --out film.mov --camera-profile "Camera Neutral"   # one of them
 lapsewerk --help                              # every option
 ```
 

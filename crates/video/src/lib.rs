@@ -344,18 +344,34 @@ pub const HELPER_NAME: &str = "lapsewerk-encode";
 /// The helper program: beside the running executable (the app bundle, an installed copy), else the
 /// one built with this crate.
 fn helper() -> Result<PathBuf, Error> {
-    if let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(Path::to_path_buf))
-    {
-        let beside = dir.join(HELPER_NAME);
-        if beside.is_file() {
-            return Ok(beside);
-        }
+    if let Some(beside) = std::env::current_exe().ok().and_then(|e| helper_beside(&e)) {
+        return Ok(beside);
     }
     match option_env!("LAPSEWERK_ENCODER_BUILT") {
         Some(p) if Path::new(p).is_file() => Ok(PathBuf::from(p)),
-        _ => Err(Error::Helper(format!("{HELPER_NAME} not found (macOS only)"))),
+        _ => Err(Error::Helper(helper_missing())),
+    }
+}
+
+/// The helper beside the program `exe`: beside the file it really is first (started through a
+/// link, as a package manager puts `lapsewerk` on the PATH pointing into the app bundle, the link's
+/// folder has no helper), then beside the link itself.
+fn helper_beside(exe: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(exe).ok();
+    real.iter()
+        .chain(std::iter::once(&exe.to_path_buf()))
+        .filter_map(|e| e.parent().map(|d| d.join(HELPER_NAME)))
+        .find(|h| h.is_file())
+}
+
+/// Why there is no helper: on a Mac a damaged or incomplete installation, elsewhere no movies at all.
+fn helper_missing() -> String {
+    if cfg!(target_os = "macos") {
+        format!(
+            "{HELPER_NAME} is missing beside the program (a damaged installation? install Lapsewerk again); --sequence writes frames without it"
+        )
+    } else {
+        "movies are written on a Mac only; --sequence writes frames on every system".to_owned()
     }
 }
 
@@ -1208,6 +1224,35 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lapsewerk-video-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join(name)
+    }
+
+    /// Started through a link elsewhere (a package manager's `bin/lapsewerk` pointing into the app
+    /// bundle): the helper beside the real program is found, not looked for beside the link only.
+    #[cfg(unix)]
+    #[test]
+    fn helper_found_through_a_link() {
+        let root = scratch("helper-link");
+        let _ = std::fs::remove_dir_all(&root);
+        let (real, bin) = (root.join("App/MacOS"), root.join("bin"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(real.join("lapsewerk"), "program").unwrap();
+        std::fs::write(real.join(HELPER_NAME), "helper").unwrap();
+        let link = bin.join("lapsewerk");
+        std::os::unix::fs::symlink(real.join("lapsewerk"), &link).unwrap();
+        let found = helper_beside(&link).unwrap();
+        assert_eq!(found, real.canonicalize().unwrap().join(HELPER_NAME));
+        // A helper beside the link (a copy put there) still counts when the real folder has none.
+        std::fs::remove_file(real.join(HELPER_NAME)).unwrap();
+        assert_eq!(helper_beside(&link), None);
+        std::fs::write(bin.join(HELPER_NAME), "helper").unwrap();
+        assert_eq!(helper_beside(&link), Some(bin.join(HELPER_NAME)));
+        // On a Mac the message names the helper and the way out, not "Mac only".
+        if cfg!(target_os = "macos") {
+            assert!(helper_missing().contains(HELPER_NAME), "{}", helper_missing());
+            assert!(!helper_missing().contains("Mac only"));
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

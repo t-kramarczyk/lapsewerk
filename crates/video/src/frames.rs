@@ -1172,27 +1172,18 @@ pub fn verify_checksums(dir: &Path) -> Result<(usize, Vec<String>), String> {
         match std::fs::read(&file) {
             Ok(bytes) if sha256_hex(&bytes).eq_ignore_ascii_case(sum) => ok += 1,
             Ok(bytes) => {
-                // A DPX frame has one size; a TIFF or EXR one under a third of the usual, or
-                // smaller than usual and not whole (its last strip or block past the end), is cut.
+                // A DPX frame has one size; a TIFF or EXR one smaller than usual is cut when it is
+                // not whole (its last strip or block past the end). One that reads in full is
+                // changed, however small: a retouch saved with 8 bits or other compression.
                 let len = bytes.len() as u64;
                 let cut = usual > 0
+                    && len < usual
                     && match FrameFormat::of_name(name) {
-                        Some(FrameFormat::Dpx) => len < usual,
-                        Some(FrameFormat::Exr) => {
-                            len * 3 < usual
-                                || (len < usual
-                                    && crate::still::exr_size(&bytes)
-                                        .is_none_or(|(w, h)| !crate::still::exr_complete(&bytes, w, h)))
-                        }
-                        _ => {
-                            len * 3 < usual
-                                || (len < usual
-                                    && lightcraft_codecs::decode(
-                                        &bytes,
-                                        lightcraft_codecs::DecodeOptions::default(),
-                                    )
-                                    .is_err())
-                        }
+                        Some(FrameFormat::Dpx) => true,
+                        Some(FrameFormat::Exr) => crate::still::exr_size(&bytes)
+                            .is_none_or(|(w, h)| !crate::still::exr_complete(&bytes, w, h)),
+                        _ => lightcraft_codecs::decode(&bytes, lightcraft_codecs::DecodeOptions::default())
+                            .is_err(),
                     };
                 bad.push(if cut {
                     format!("{name}: cut short ({} of about {usual} bytes)", bytes.len())
@@ -3068,6 +3059,54 @@ mod tests {
             b"a note"
         );
         drop(w);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A whole frame far smaller than the others (a retouch saved with 8 bits, a flat picture that
+    /// packs small) is changed, not cut short: only one that does not read in full is cut.
+    #[test]
+    fn verify_tells_a_small_retouch_from_a_frame_cut_short() {
+        let base = std::env::temp_dir().join(format!("lapsewerk-frames-smallretouch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("clip");
+        let s = VideoSettings {
+            width: 64,
+            height: 64,
+            ..settings()
+        };
+        let n = 64 * 64 * 3;
+        let mut w = FrameWriter::create(&dir, s, true, false).unwrap();
+        // Noise packs badly: large frames.
+        let mut seed = 12_345u32;
+        for _ in 0..5 {
+            let noisy: Vec<u16> = (0..n)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    (seed >> 8) as u16
+                })
+                .collect();
+            w.push(&noisy, 64, 0, 0).unwrap();
+        }
+        let dir = w.finish();
+        // A flat frame of the same size, whole, written apart: a small file.
+        let flat_dir = base.join("flat");
+        let mut f = FrameWriter::create(&flat_dir, s, true, false).unwrap();
+        f.push(&vec![30_000; n], 64, 0, 0).unwrap();
+        let flat_dir = f.finish();
+        let flat = std::fs::read(frame_path(&flat_dir, "flat", 0)).unwrap();
+        let usual = std::fs::metadata(frame_path(&dir, "clip", 0)).unwrap().len();
+        assert!((flat.len() as u64) * 3 < usual, "{} of {usual}", flat.len());
+        std::fs::write(frame_path(&dir, "clip", 2), &flat).unwrap();
+        // And one really cut short.
+        let fourth = std::fs::read(frame_path(&dir, "clip", 3)).unwrap();
+        std::fs::write(frame_path(&dir, "clip", 3), &fourth[..fourth.len() / 2]).unwrap();
+        let (ok, bad) = verify_checksums(&dir).unwrap();
+        assert_eq!(ok, 3);
+        assert!(bad.iter().any(|b| b == "clip_000003.tif: changed"), "{bad:?}");
+        assert!(
+            bad.iter().any(|b| b.starts_with("clip_000004.tif: cut short")),
+            "{bad:?}"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -705,7 +705,22 @@ pub fn render(
             args.sharpen,
             args.sharpen_night.map_or(String::new(), |n| format!(
                 " by day, {n} by night, following the scene's light{}",
-                if light.is_some() { "" } else { " (not known here, so the same throughout)" }
+                match light {
+                    // Full through the first half of the change of light, weakening over the second.
+                    Some(l) => l
+                        .iter()
+                        .position(|v| *v < 0.5)
+                        .zip(l.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)).map(|(i, _)| i))
+                        .map_or_else(
+                            || " (the light never falls far enough: full throughout)".to_owned(),
+                            |(from, low)| format!(
+                                " (weakening from frame {}, weakest at frame {}; from 1)",
+                                from + 1,
+                                low + 1
+                            )
+                        ),
+                    None => " (not known here, so the same throughout)".to_owned(),
+                }
             ))
         )
     } else {
@@ -1231,14 +1246,22 @@ fn note_delivery(
     ));
     // Colours at their limit (a saturated sky), for the grade: counted in the frames this run
     // made (a resume's kept frames were counted by the run that made them, in its log).
+    let counted_here = if mine.is_empty() {
+        " (counted by the runs that made the frames, in their logs)".to_owned()
+    } else {
+        format!(
+            " (counted in frames {} only, made by this run; the frames kept from an earlier run were counted in that run's log)",
+            mine.join(", ")
+        )
+    };
     if let Some(c) = clip.and_then(|c| c.strip_prefix("colour clip:")) {
         text.push_str(&format!(
             "colour     {}{}\n",
             c.trim_start(),
             if mine.len() < runs.len() {
-                " (counted in the frames whose counts are kept)"
+                counted_here.clone()
             } else {
-                ""
+                String::new()
             }
         ));
     } else if !args.video.transfer.is_hdr() {
@@ -1246,9 +1269,9 @@ fn note_delivery(
             "colour     no colour at its limit over more than {:.0} % of the picture{}\n",
             CLIP_SHARE * 100.0,
             if mine.len() < runs.len() {
-                " (counted in the frames whose counts are kept)"
+                counted_here.clone()
             } else {
-                ""
+                String::new()
             }
         ));
     }

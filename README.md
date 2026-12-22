@@ -4,7 +4,7 @@ Zeitraffer-Werkstatt für macOS und Linux: Keyframes, Belichtungsrampen (Tag ↔
 Astro-Werkzeuge, mit der RAW-Entwicklung von [LightCraft](https://github.com/storytold/lightcraft), ohne Abo.
 [English](README.en.md)
 
-> Status: Vorabversion (0.3). Änderungen: [CHANGELOG.md](CHANGELOG.md).
+> Status: Vorabversion (0.4). Änderungen: [CHANGELOG.md](CHANGELOG.md).
 
 ## Warum es Lapsewerk gibt
 
@@ -49,7 +49,8 @@ alle Regler und Masken (Verlauf, Radial, Himmel, Helligkeit) in den Keyframes, �
 2. **Analyse** – Helligkeit messen (gespeichert neben den Fotos), Blitze, ausgebrannte Lichter, Lücken.
 3. **Keyframes** – Vorschläge, dann in der App oder in LightCraft bearbeiten (XMP `lc:settings`); nie bearbeitete
    folgen den bearbeiteten (Auto-Übergang).
-4. **Feinschliff** – Deflicker (zwei Durchgänge, selbstprüfend), Tag ↔ Nacht, Handkurve, Stabilisieren, Astro.
+4. **Feinschliff** – Deflicker (zwei Durchgänge, selbstprüfend), Tag ↔ Nacht, Handkurve, Stabilisieren, Astro,
+   Farbprofil (Kamera-Look oder ein installiertes DCP-Profil).
 5. **Vorschau** – abspielen, vorher/nachher, Probevideo.
 6. **Export** – Video (Mac: ProRes/HEVC) oder Bildfolge (TIFF/DPX/EXR, überall), fortsetzbar, mit `INFO.txt`;
    in Videogröße nachgeschärft (ohne Ringe um Sterne), mit Hinweis, wo eine Farbe am Anschlag Zeichnung verliert.
@@ -96,6 +97,8 @@ Bildpflege beim Rendern (jeweils einzeln zuschaltbar):
 | `--stabilize` | Verwacklung ausgleichen |
 | `--sharpen F` / `--sharpen-night F` | fertiges Video nachschärfen (App: 0,3); mit `--sharpen-night` zur Nacht hin abgeschwächt (App: 0,1) |
 | `--lens-vignette` | mit Objektivprofil aus der Datenbank auch die Randabdunklung ausgleichen |
+| `--camera-profile NAME` | alle Bilder mit einem installierten DCP-Farbprofil entwickeln statt mit dem Kamera-Look (Name wie in der Liste, oder Pfad einer `.dcp`-Datei) |
+| `--camera-profiles` | die installierten Farbprofile für die Kamera der Serie auflisten, nichts rendern: `lapsewerk --camera-profiles ORDNER` |
 | `--skip-first N` / `--skip-last N` | Probeaufnahmen am Anfang/Ende weglassen |
 | `--keep-light F` | Tag ↔ Nacht: Anteil F des echten Lichtwechsels behalten (App: 0,1) |
 | `--auto-brightness` | zu dunkel gezeigte Serie einmal anheben (Tag, Nacht mit dunklem Himmel) |

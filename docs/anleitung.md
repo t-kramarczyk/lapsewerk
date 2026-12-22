@@ -68,7 +68,24 @@ Auf der **Startseite** wählst du den Ordner mit der Fotoserie (oder ziehst ihn 
    „Zu dunkle Serie automatisch aufhellen“, „Video nachschärfen“ (an, Stärke 0,3; Regler bis 2: Kanten klarer, Rauschen bleibt; bei Serien von Tag bis Nacht zur Nacht
    hin auf ein Drittel abgeschwächt – Haken „Zur Nacht hin abschwächen“, bei reinen Nachtserien von selbst aus), „Randabdunklung des Objektivs ausgleichen“ (nur mit Objektivprofil; nachts
    lieber aus; die Bildmitte kann danach etwas dunkler wirken, weil die automatische Aufhellung weniger anhebt), Verwacklung, Staub,
-   Bewegung, Rauschen, Nachthimmel. Technisches steckt unter *Erweitert*. **Helligkeit von Hand formen**: in die
+   Bewegung, Rauschen, Nachthimmel. **Farbprofil** (direkt unter „Flackern entfernen“; nur bei Raws, wenn eine
+   Raw-Software auf dem Mac Farbprofile für deine Kamera installiert hat): Standard und empfohlen ist der *Kamera-Look* –
+   die Farben wie im JPEG deiner Kamera. Die anderen
+   Einträge sind Profile dieser Raw-Software; „Kamera: Standard“, „Kamera: Lebhaft“, „Kamera: Neutral“ usw. sind die
+   Bildstile der Kamera, das „Standard-Profil der Raw-Software“ ist deren eigenes Grundprofil. Ein anderes Profil lohnt
+   sich, wenn du deine Keyframes mit genau diesem Profil bearbeitet hast und die Farben dazu passen sollen: Nennen
+   deine XMP-Dateien ein Profil, sagt Schritt 4 das („Deine Keyframes wurden mit dem Profil … bearbeitet“) und bietet
+   es mit *Dieses Profil nehmen* an, wenn es installiert ist – gewählt wird nichts von selbst. Der Weißabgleich
+   „wie aufgenommen“ gilt dann so, wie dieses Profil ihn liest (wie in der Raw-Software). Ein Profil kann Helligkeit
+   und Farben etwas anders wirken lassen; schwache Farben macht es kräftiger, eine Sternennacht wird dadurch rötlicher
+   und rauschiger (so rechnet das Profil selbst). Für Kameras, deren Helligkeit unter dem Grundprofil der Raw-Software
+   noch nicht vermessen ist, steht gelb „noch nicht abgeglichen – es kann dunkler wirken“. Im Zweifel beim Kamera-Look
+   bleiben; den Rest erklären „Mehr zum Farbprofil“ und die Hilfe (?). Den Namen aus der Profildatei zeigt der Tooltip.
+   Umschalten öffnet die Serie neu; der Flackerausgleich misst immer mit dem Kamera-Look, neu gemessen werden nur Bilder
+   mit Weißabgleich „wie aufgenommen“. Ist die gewählte Profildatei nicht mehr da (Raw-Software aktualisiert, anderer
+   Mac), steht das gelb unter der Auswahl, und die App rechnet mit dem Kamera-Look; die Wahl bleibt gespeichert, und
+   `lapsewerk render … --from-project` bricht dann mit einer Meldung ab (`--camera-profile camera-look` rechnet
+   bewusst ohne Profil). Technisches steckt unter *Erweitert*. **Helligkeit von Hand formen**: in die
    Kurve klicken setzt einen Punkt (neben einer Keyframe-Raute rastet er dort ein), ziehen macht dort heller oder
    dunkler, Doppelklick entfernt ihn; die gestrichelte Linie zeigt das Bild für *+ Punkt*.
    Unter **Bildausschnitt und Kamerafahrt** wählst du, welcher Teil des Bildes ins Video kommt, und ob die Kamera
@@ -166,7 +183,9 @@ lapsewerk render ~/Bilder/Sonnenaufgang --from-project
 ```
 nimmt alle Einstellungen, die die App für den Ordner gespeichert hat (Feinschliff, Kamerafahrt, Format, Ziel). Weitere
 Optionen dahinter gelten zusätzlich, z. B. `--movie` für eine Videodatei statt der Bildfolge. Die App zeigt den Befehl
-unter Export → *Erweitert* zum Kopieren.
+unter Export → *Erweitert* zum Kopieren. Gelesen wird dafür der gespeicherte Befehl (in `lapsewerk.json` unter
+`app.render`); die App schreibt ihn bei jedem Speichern aus denselben Einstellungen wie `app.finish`. Wer die Datei
+von Hand ändert, ändert also `app.render` (beim Farbprofil sagt Lapsewerk, wenn beide Stellen voneinander abweichen).
 
 Ein Video, das es schon gibt, wird nur mit `--overwrite` ersetzt, und erst, wenn das neue fertig ist. Mit
 **Ctrl-C** kannst du jederzeit abbrechen. Die halbfertige Datei wird dann gelöscht.
@@ -191,10 +210,17 @@ die Farben bleiben dabei, wie sie sind (alle drei Kanäle um denselben Faktor).
 Beides macht die App von selbst, solange du keinen Keyframe bearbeitet hast; mit bearbeiteten Keyframes (auch aus
 einem anderen Raw-Programm) lässt die Kommandozeile den Grund-Look weg und sagt es.
 
-**Farben:** Lapsewerk entwickelt mit den Farben deiner Kamera (wie ihr JPEG), auch wenn die Keyframes aus einem
-anderen Raw-Programm kommen. Dessen Standardprofil zeigt dieselben Regler oft blasser und kühler; Belichtung,
+**Farben:** Lapsewerk entwickelt standardmäßig mit den Farben deiner Kamera (wie ihr JPEG), auch wenn die Keyframes
+aus einem anderen Raw-Programm kommen. Dessen Standardprofil zeigt dieselben Regler oft blasser und kühler; Belichtung,
 Lichter, Tiefen und Weißabgleich übernimmt Lapsewerk, die Grundfarbe bleibt die der Kamera. Wer es blasser möchte,
-senkt die Sättigung im Keyframe. Lokale Regler wie Klarheit, Dunst entfernen und kräftig angehobene Tiefen wirken
+senkt die Sättigung im Keyframe. Seit 0.4 lässt sich stattdessen ein installiertes DCP-Farbprofil wählen
+(Schritt 4 „Farbprofil“, `--camera-profile NAME`; `lapsewerk --camera-profiles ORDNER` listet die vorhandenen).
+Nennen die XMP-Keyframes ein Profil, meldet das Protokoll es in einer Zeile `colour:`. Das Profil ändert die
+Grundfarben aller Bilder, bringt das Ergebnis aber nicht automatisch näher an das andere Programm: Serien von
+Kameras, die noch nicht vermessen sind, können damit dunkler werden (Schritt 4 sagt es), und ein fast schwarzer
+Sternenhimmel wird rötlicher und rauschiger – das Profil verstärkt schwache Farben, so rechnet es selbst. Eingestellte Kelvin-Werte und „wie aufgenommen“ gelten mit Profil auf
+dessen Skala, wie in der Raw-Software. Erst an ein paar Bildern
+vergleichen (Probevideo). Lokale Regler wie Klarheit, Dunst entfernen und kräftig angehobene Tiefen wirken
 in LightCraft etwas schwächer als in manchem anderen Programm: wer den Tag plastischer möchte, erhöht sie im
 Keyframe ein wenig. Kräftige Himmel (blaue Stunde, mit Belichtung angehoben) können dabei im
 Blaukanal anschlagen und Zeichnung verlieren; dagegen hilft weniger Sättigung im Keyframe, und wer im Grading
@@ -284,7 +310,8 @@ Bilder neu; `--overwrite` löscht vorher die alten Bilder der Folge.
 Kopf vermerkt), `--frames exr` OpenEXR in Halbgleitkomma und linearem Licht (SDR-Weiß = 1,0; bei HDR liegen die
 Lichter darüber, Primärfarben Rec. 2020, sonst Rec. 709). Das lineare Licht der EXR ist *Display-Licht*: die
 fertig entwickelten Bilder mit ihrer Kennlinie zurückgerechnet, kein Szenenlicht wie aus einer Kamera; SDR-EXR
-reichen deshalb nur bis 1,0 (für Reserven über Weiß, z. B. einen satten Himmel: `--hdr pq`). Beide liest ffmpeg zurück; in der App: Export → *Erweitert* → *Dateiformat* (DPX und
+reichen deshalb nur bis 1,0 und sind dort abgeschnitten wie das 16-Bit-TIFF – sie haben also nicht mehr Reserve fürs
+Grading als TIFF (für Reserven über Weiß, z. B. einen satten Himmel: `--hdr pq`). Beide liest ffmpeg zurück; in der App: Export → *Erweitert* → *Dateiformat* (DPX und
 EXR dort standardmäßig in Rec. 709). Neben jeder fertigen Bildfolge liegt `INFO.txt` mit Dateien, Format, Größe,
 Bildrate, Timecode von–bis, Kennlinie, Primärfarben und Wertebereich – fürs Schnitt- oder Grading-Team. Dazu
 nennt sie Reparaturen, jeden Lauf, dessen Bilder darin stecken (nach einem Fortsetzen auch den früheren), Objektiv
@@ -359,6 +386,8 @@ ausrichten.
 | `--sharpen F` | das fertige Video in seiner Größe nachschärfen (0–2; die App nimmt 0,3) – nur Kanten, an den Nachbarpixeln begrenzt: Rauschen, Himmel und Sterne bleiben ruhig |
 | `--sharpen-night F` | mit `--sharpen`: die Stärke im dunkelsten Bild; dazwischen folgt die Schärfung dem Licht der Szene (Tag bis Nacht: `--sharpen 0.3 --sharpen-night 0.1`, wie die App) |
 | `--lens-vignette` | mit Objektivprofil aus der Datenbank auch die Randabdunklung ausgleichen (sonst nur die Verzeichnung) |
+| `--camera-profile NAME` | alle Bilder mit einem installierten DCP-Farbprofil entwickeln statt mit dem Kamera-Look: der Name wie in der Liste (Groß-/Kleinschreibung egal) oder der Pfad einer `.dcp`-Datei; `camera-look`: der Kamera-Look (auch gegen das Profil eines Projekts bei `--from-project`) |
+| `--camera-profiles` | die für die Kamera der Serie installierten Farbprofile auflisten und enden, ohne zu rendern: `lapsewerk --camera-profiles ORDNER` (oder `lapsewerk analyze ORDNER --camera-profiles`) |
 | `--skip-first N` / `--skip-last N` | die ersten / letzten N Fotos des Ordners weglassen (Probeaufnahmen); Bildnummern zählen dann ab dem ersten behaltenen Foto. Lapsewerk schlägt das vor („tip: … test shots?“), wenn Fotos am Anfang oder Ende durch eine lange Pause vom Rest getrennt sind; die App bietet in Schritt 1 „Weglassen“ an |
 | `--reference X,Y,B,H` | Deflicker misst nur in diesem Bildteil |
 | `--size BxH` | Videogröße (Standard 3840×2160) |
@@ -422,7 +451,8 @@ Grenzen: `--size` höchstens 16384 je Seite, 67 Megapixel und 8:1; `--fps` 1 bis
 | `more than fits in memory` | Die Videogröße passt nicht zur Form der Fotos und würde zu groß gerechnet. Eine Größe näher an der Fotoform wählen. |
 | `is a system or home folder` | Das Ziel ist `/`, ein Systemordner oder der Benutzerordner selbst. Einen eigenen Ordner wählen. |
 | `… is left from an earlier render that was killed` | Ein früheres Rendern wurde hart abgebrochen. Die genannte versteckte Datei löschen, wenn kein anderes Rendern läuft. |
-| `video encoder helper: … not found (macOS only)` | Videodateien schreibt Lapsewerk nur am Mac (AVFoundation). Überall geht `--sequence` (TIFF-Bildfolge). |
+| `video encoder helper: lapsewerk-encode is missing beside the program` | Am Mac: Das Hilfsprogramm zum Video-Schreiben fehlt neben `lapsewerk` (unvollständige oder beschädigte Installation). Lapsewerk neu installieren; auch über einen Link (Homebrew) findet `lapsewerk` es im App-Paket. `--sequence` (TIFF-Bildfolge) geht auch ohne. |
+| `video encoder helper: movies are written on a Mac only` | Videodateien schreibt Lapsewerk nur am Mac (AVFoundation). Überall geht `--sequence` (TIFF-Bildfolge). |
 | `JPEG/TIFF/HEIC beside their raws left out` | Kein Fehler: Bei RAW+JPEG werden nur die Raw-Dateien verwendet. |
 
 ## Für Entwickler: Dateileser prüfen

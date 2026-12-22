@@ -57,14 +57,19 @@ fn build_print() -> &'static str {
 
 /// What the analysis depends on, as a fingerprint.
 fn key(seq: &Sequence, plan: &DevelopPlan, opts: &MeasureSettings) -> String {
-    key_with(&photos_text(seq, opts), plan)
+    key_with(&photos_text(seq, opts), seq, plan)
 }
 
-/// [`key`] from the photos' part ([`photos_text`]) and the keyframes.
-fn key_with(photos: &str, plan: &DevelopPlan) -> String {
+/// [`key`] from the photos' part ([`photos_text`]) and the keyframes, as they are measured: without
+/// the camera profile chosen for the series ([`Sequence::with_own_profile`], the measuring develops with
+/// the camera look either way).
+fn key_with(photos: &str, seq: &Sequence, plan: &DevelopPlan) -> String {
     let mut text = photos.to_owned();
     for &k in plan.keyframes() {
-        text.push_str(&format!(" {k}:{:?}", plan.settings(k, 0.0)));
+        text.push_str(&format!(
+            " {k}:{:?}",
+            seq.with_own_profile(k, plan.settings(k, 0.0))
+        ));
     }
     lapsewerk_video::frames::fingerprint(&text)
 }
@@ -79,7 +84,9 @@ fn frame_keys(seq: &Sequence, plan: &DevelopPlan) -> Vec<String> {
             // As it is measured (without the tone curve and contrast): a change to those alone
             // measures nothing again. The exposure apart, after a `|`: a frame whose exposure
             // alone moved a little keeps its measurement, moved by as much (see `EXPOSURE_KEPT`).
-            let mut d = crate::measure::for_measuring(plan.settings(i, 0.0));
+            // Without the series' camera profile, as the measuring develops it (`measure`): another
+            // profile changes only frames whose white balance "as shot" it reads otherwise.
+            let mut d = seq.with_own_profile(i, crate::measure::for_measuring(plan.settings(i, 0.0)));
             let exposure = d.light.exposure;
             d.light.exposure = 0.0;
             format!(
@@ -152,7 +159,7 @@ fn photos_text(seq: &Sequence, opts: &MeasureSettings) -> String {
 /// The version and the measuring settings an analysis was made with.
 fn setup_text(opts: &MeasureSettings, seq: &Sequence) -> String {
     format!(
-        "v{VERSION} {} {} edge {} reference {:?} stabilize {} lens {}{}{}",
+        "v{VERSION} {} {} edge {} reference {:?} stabilize {} lens {}{}",
         env!("CARGO_PKG_VERSION"),
         build_print(),
         opts.edge,
@@ -166,14 +173,13 @@ fn setup_text(opts: &MeasureSettings, seq: &Sequence) -> String {
         } else {
             ""
         },
-        // A camera profile, by its file and content: another one (or the same file changed) develops
-        // the frames otherwise. None chosen: as before.
-        seq.camera_profile().map_or_else(String::new, |p| format!(
-            " camera profile {} {}",
-            p.path.display(),
-            p.print()
-        ))
     )
+}
+
+/// The camera profile chosen for the series (by its content), as the analysis file keeps it: not part of
+/// what the analysis depends on (it measures with the camera look), only said when it changed.
+fn profile_text(seq: &Sequence) -> String {
+    seq.camera_profile().map_or_else(String::new, |p| p.print())
 }
 
 /// Each photo by its name, size and bytes, not where it is or when it was touched: a series
@@ -280,19 +286,26 @@ pub fn analyse_cached(
     folder: &Path,
 ) -> Result<Analysis, String> {
     let photos_text = photos_text(seq, opts);
-    let key = key_with(&photos_text, plan);
+    let key = key_with(&photos_text, seq, plan);
     let photos = lapsewerk_video::frames::fingerprint(&photos_text);
     let path = folder.join(FILE);
     let cached = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let profile_changed = cached.as_ref().is_some_and(|v| {
+        v.get("cameraProfile").and_then(Value::as_str).unwrap_or_default() != profile_text(seq)
+    });
     if let Some(a) = cached
         .as_ref()
         .filter(|v| v.get("key").and_then(Value::as_str) == Some(key.as_str()))
         .and_then(from_json)
         .filter(|a| a.as_shot.stops.len() == seq.len())
     {
-        rep.note("analysis:      as measured before (the photos and keyframes are unchanged)");
+        rep.note(if profile_changed {
+            "analysis:      as measured before (the photos and keyframes are unchanged; the analysis measures with the camera look, whatever the camera profile)"
+        } else {
+            "analysis:      as measured before (the photos and keyframes are unchanged)"
+        });
         crate::use_steady_hs_ranges(seq, plan, &a, rep);
         return Ok(a);
     }
@@ -385,6 +398,17 @@ pub fn analyse_cached(
                     last + 1
                 )
             };
+            // Another camera profile (and the keyframes as they were): said as what it is.
+            if profile_changed && which.is_empty() && photos_again.is_none_or(|p| p == 0) {
+                line = if count == 0 {
+                    "analysis:      camera profile changed since the last analysis: nothing measured again (the analysis measures with the camera look)".to_owned()
+                } else {
+                    format!(
+                        "analysis:      camera profile changed since the last analysis: {count} of {} frames measured again (their white balance \"as shot\" reads otherwise through the profile; the analysis measures with the camera look)",
+                        seq.len()
+                    )
+                };
+            }
             // Which keyframe was edited, at the end (the app reads the numbers before it).
             if !which.is_empty() {
                 let list: Vec<String> = which.iter().map(|f| (f + 1).to_string()).collect();
@@ -423,6 +447,7 @@ pub fn analyse_cached(
     if let Some(o) = v.as_object_mut() {
         o.insert("key".into(), Value::String(key));
         o.insert("photos".into(), Value::String(photos));
+        o.insert("cameraProfile".into(), Value::String(profile_text(seq)));
         o.insert(
             "setup".into(),
             Value::String(lapsewerk_video::frames::fingerprint(&setup_text(opts, seq))),

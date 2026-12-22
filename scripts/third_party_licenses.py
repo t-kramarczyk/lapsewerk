@@ -4,6 +4,10 @@ and the licence texts it ships (font licences included), each distinct text once
 
 Run from the repository root after a build (`cargo metadata` needs the sources fetched):
     python3 scripts/third_party_licenses.py
+
+`--check` writes nothing and fails (exit 1) when the file does not match Cargo.lock any more, naming
+the crates missing or left over (CI runs it, so a dependency update cannot ship with an old list):
+    python3 scripts/third_party_licenses.py --check
 """
 import hashlib
 import json
@@ -109,8 +113,9 @@ def licence_files_in(root: pathlib.Path):
     return found
 
 
-def main():
+def generate():
     used = set()
+    packages = {}
     # The platforms Lapsewerk is built for: Linux and macOS (both chips).
     for platform in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"):
         meta = json.loads(subprocess.check_output(
@@ -129,9 +134,11 @@ def main():
                 if any(k["kind"] in (None, "build") for k in d["dep_kinds"]):
                     stack.append(d["pkg"])
         used |= seen
+        # Each platform's metadata lists only its own packages: keep them all.
+        packages.update({p["id"]: p for p in meta["packages"]})
     texts = {}
     rows = []
-    for p in sorted(meta["packages"], key=lambda p: (p["name"], p["version"])):
+    for p in sorted(packages.values(), key=lambda p: (p["name"], p["version"])):
         if p["id"] not in used or p["id"] in ours:
             continue
         root = pathlib.Path(p["manifest_path"]).parent
@@ -158,9 +165,40 @@ def main():
            f"{len(rows)} crates", ""] + rows + ["", "=" * 78, "Licence texts (each once; the crates that ship it)", "=" * 78]
     for k, (text, crates) in sorted(texts.items(), key=lambda kv: sorted(kv[1][1])[0]):
         out += ["", "-" * 78, f"[{k}] shipped by: {', '.join(sorted(crates))}", "-" * 78, text]
-    pathlib.Path("THIRD-PARTY-LICENSES.txt").write_text("\n".join(out) + "\n")
-    print(f"THIRD-PARTY-LICENSES.txt: {len(rows)} crates, {len(texts)} distinct texts", file=sys.stderr)
+    return "\n".join(out) + "\n", len(rows), len(texts)
+
+
+def crates_of(text):
+    """The "name version" lines of the crate list in a generated file."""
+    head = text.split("=" * 78, 1)[0]
+    return {" ".join(line.split()[:2]) for line in head.splitlines()[4:] if line and not line.startswith(" ")}
+
+
+def main():
+    path = pathlib.Path("THIRD-PARTY-LICENSES.txt")
+    text, n_crates, n_texts = generate()
+    if "--check" in sys.argv[1:]:
+        old = path.read_text() if path.exists() else ""
+        if old == text:
+            print(f"THIRD-PARTY-LICENSES.txt matches Cargo.lock ({n_crates} crates)", file=sys.stderr)
+            return 0
+        want, have = crates_of(text), crates_of(old)
+        missing, extra = sorted(want - have), sorted(have - want)
+        print("THIRD-PARTY-LICENSES.txt does not match Cargo.lock: run python3 scripts/third_party_licenses.py",
+              file=sys.stderr)
+        if missing:
+            print(f"  missing ({len(missing)}): {', '.join(missing[:20])}{' …' if len(missing) > 20 else ''}",
+                  file=sys.stderr)
+        if extra:
+            print(f"  not used any more ({len(extra)}): {', '.join(extra[:20])}{' …' if len(extra) > 20 else ''}",
+                  file=sys.stderr)
+        if not missing and not extra:
+            print("  same crates, but a licence or licence text changed", file=sys.stderr)
+        return 1
+    path.write_text(text)
+    print(f"THIRD-PARTY-LICENSES.txt: {n_crates} crates, {n_texts} distinct texts", file=sys.stderr)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

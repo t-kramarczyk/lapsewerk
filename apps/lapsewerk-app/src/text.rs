@@ -423,6 +423,21 @@ pub struct Texts {
     pub camera_profile: &'static str,
     pub camera_profile_default: &'static str,
     pub camera_profile_hint: &'static str,
+    /// The fold with the rest of the explanation, and its text.
+    pub camera_profile_more: &'static str,
+    pub camera_profile_more_text: &'static str,
+    /// The chosen profile's brightness is not matched for this camera.
+    pub camera_profile_unmatched: &'static str,
+    /// The chosen profile's file is gone; {name}.
+    pub camera_profile_missing: &'static str,
+    /// The keyframes' sidecars name a profile; {name}.
+    pub camera_profile_keyframes: &'static str,
+    /// … and it is installed: the button that takes it.
+    pub camera_profile_keyframes_take: &'static str,
+    /// … and it is the one chosen.
+    pub camera_profile_keyframes_chosen: &'static str,
+    /// … but no file of it is installed here.
+    pub camera_profile_keyframes_absent: &'static str,
     pub day_night_keyed: &'static str,
     pub auto_bright_tip: &'static str,
     pub shape_title: &'static str,
@@ -616,6 +631,8 @@ pub struct Texts {
     pub show_in_folder: &'static str,
     pub overwrite_question: &'static str,
     pub needs_mac: &'static str,
+    /// On a Mac without the video helper beside the app (a damaged installation).
+    pub helper_missing: &'static str,
 }
 
 pub static DE: Texts = Texts {
@@ -714,7 +731,7 @@ pub static DE: Texts = Texts {
         "Wähle den Ordner mit den Fotos deiner Serie (oder zieh ihn ins Fenster). Lapsewerk nimmt bei RAW+JPEG automatisch die RAWs. Hier siehst du, wie viele Bilder es sind, das Intervall und ob die Kamera Bilder ausgelassen hat.\n\nWeiter geht es mit „Analyse starten“.",
         "Lapsewerk misst jedes Bild: Wie stark flackert es? Hat die Kamera die Belichtung in Sprüngen nachgeregelt? Wie stark ändert sich das Licht (z. B. Sonnenuntergang)?\n\nDie Kurve zeigt die Helligkeit: grau wie aufgenommen, orange wie im Video, blau das Licht der Szene (wie hell es draußen wirklich war, ohne die Belichtung der Kamera: bei gleich hellen Bildern sinkt es, wenn die Kamera länger belichtet). Klick in die Kurve, um ein Bild anzusehen.\n\nUnter „Hinweise“ stehen Blitze, Scheinwerfer, ausgebrannte Lichter und Lücken. Blitze werden durch Nachbarbilder ersetzt, Lücken gefüllt – du kannst beides abschalten.",
         "Lege an den vorgeschlagenen Stellen Keyframes an („Vorschläge als Keyframes anlegen“) und stelle sie ein. Zuerst die Grundeinstellungen: Belichtung, Weißabgleich, Kontrast. Die Belichtungssprünge der Kamera gleicht Lapsewerk selbst aus – stelle nur ein, wie es aussehen soll.\n\nMasken wirken auf einen Teil des Bildes: Verlauf für den Himmel, Radial um die Sonne, Pinsel für Gebäude. Mit „Auf andere übertragen …“ kopierst du z. B. Schärfe und Farben auf alle Keyframes.\n\nGespeichert wird mit „Keyframe speichern“ und, was noch offen ist, beim Weitergehen von selbst.",
-        "Die Voreinstellungen passen meistens.\n\n• Tag ↔ Nacht: wie viel vom echten Lichtwechsel bleibt (10 % wirkt natürlich).\n• Schwarz bleibt schwarz: aufgehellte Nachtbilder werden nicht flau.\n• Helligkeit von Hand formen: Punkte auf der Kurve machen das Video dort heller oder dunkler.\n• Verwacklung, Staub, Rauschen: einschalten, wenn nötig.\n• Randabdunklung ausgleichen (nur mit Objektivprofil): hellt die Ecken auf; nachts lieber aus.\n• Video nachschärfen: Kanten klarer, Regler von leicht bis kräftig; von Tag bis Nacht zur Nacht hin auf ein Drittel abgeschwächt, bei Nachtserien von selbst aus.\n\nUnter „Bildausschnitt und Kamerafahrt“ lässt du die Kamera langsam heranzoomen oder schwenken.",
+        "Die Voreinstellungen passen meistens.\n\n• Tag ↔ Nacht: wie viel vom echten Lichtwechsel bleibt (10 % wirkt natürlich).\n• Schwarz bleibt schwarz: aufgehellte Nachtbilder werden nicht flau.\n• Helligkeit von Hand formen: Punkte auf der Kurve machen das Video dort heller oder dunkler.\n• Verwacklung, Staub, Rauschen: einschalten, wenn nötig.\n• Randabdunklung ausgleichen (nur mit Objektivprofil): hellt die Ecken auf; nachts lieber aus.\n• Video nachschärfen: Kanten klarer, Regler von leicht bis kräftig; von Tag bis Nacht zur Nacht hin auf ein Drittel abgeschwächt, bei Nachtserien von selbst aus.\n• Farbprofil: im Zweifel der Kamera-Look. Das Profil einer Raw-Software nur, wenn deine Keyframes damit bearbeitet wurden (die App sagt es dir dann). Ein Profil kann Helligkeit und Farben etwas anders wirken lassen; bei manchen Kameras ist es noch nicht abgeglichen und wirkt dunkler. Ein Sternenhimmel wird damit rötlicher und rauschiger. Den Namen aus der Profildatei zeigt der Tooltip.\n\nUnter „Bildausschnitt und Kamerafahrt“ lässt du die Kamera langsam heranzoomen oder schwenken.",
         "Spiel das Video ab, vergleiche vorher/nachher mit dem Schieber oder geh Bild für Bild durch (Pfeiltasten). Ein auffälliges Bild kannst du hier von Hand ersetzen lassen.\n\n„Probevideo“ rechnet schnell ein kleines Video mit allen Effekten – gut, um vor dem langen Export alles zu prüfen.",
         "Wähle das Format: 4K für den Schnitt, 4K oder Full HD zum Ansehen und Teilen, Hochkant für das Handy (als Videodatei am Mac: ProRes für den Schnitt, sonst HEVC). Die Bildrate bestimmt die Länge (25 Bilder = 1 Sekunde).\n\n„Video erstellen“ (bzw. „Bilder erstellen“ bei einer Bildfolge) rendert jedes Bild in voller Qualität. Abbrechen geht jederzeit: ein halbes Video wird gelöscht, schon fertige Bilder einer Bildfolge bleiben, und „Fortsetzen“ macht dort weiter. „Lieferung prüfen“ liest jedes Bild einer Bildfolge und vergleicht es mit seiner Prüfsumme (nach einer Kopie auf ein NAS oder einen Stick); geänderte oder fehlende Bilder macht „Fortsetzen“ neu.\n\n„In die Warteschlange“ rechnet im Hintergrund, während du an diesem oder einem anderen Projekt weiterarbeitest; unten siehst du Fortschritt und Restzeit. Vor dem Start prüft Lapsewerk, ob der Platz reicht.",
     ],
@@ -867,8 +884,8 @@ pub static DE: Texts = Texts {
     frame_format: "Dateiformat",
     tiff_detail: "16 Bit, mit Farbprofil: passt überall.",
     dpx_detail: "10 Bit, mit der Kennlinie von oben (Rec. 709 oder sRGB, bei HDR PQ bzw. HLG): Standard in Kino und Fernsehen.",
-    exr_detail: "Lineares Licht als Gleitkomma, mit HDR auch die Lichter über Weiß: für das Grading (Resolve, Nuke). Große Dateien.",
-    exr_detail_sdr: "Lineares Display-Licht als Gleitkomma, 0 bis 1 (über Weiß nur mit HDR-Video): für das Grading (Resolve, Nuke). Große Dateien.",
+    exr_detail: "Lineares Licht als Gleitkomma, mit HDR auch die Lichter über Weiß: für Programme, die EXR erwarten (Resolve, Nuke). Große Dateien.",
+    exr_detail_sdr: "Lineares Display-Licht als Gleitkomma, 0 bis 1, abgeschnitten wie im 16-Bit-TIFF (also nicht mehr Reserve fürs Grading; über Weiß nur mit HDR-Video): für Programme, die EXR erwarten (Resolve, Nuke). Große Dateien.",
     fps_short: "Bilder/s",
     light_even: "gleich hell",
     light_real: "so dunkel wie echt",
@@ -1023,8 +1040,16 @@ pub static DE: Texts = Texts {
     lens_vignette_hint: "Hellt die dunkleren Bildecken auf (mit dem Objektivprofil); nachts lieber aus, weil es auch das Rauschen in den Ecken aufhellt. Umschalten misst die Serie neu (zurück zu Schritt 2); die Bildmitte kann danach etwas dunkler wirken, weil die automatische Aufhellung weniger anhebt.",
     lens_vignette_tip: "Mit dem Objektivprofil auch die dunkleren Bildecken aufhellen (wie in vielen Raw-Programmen). In Nachtserien hellt das auch das Rauschen in den Ecken auf; deshalb standardmäßig aus. Die Analyse wird danach neu gemessen.",
     camera_profile: "Farbprofil",
-    camera_profile_default: "Kamera-Look (Standard)",
-    camera_profile_hint: "Profil aus einer installierten Raw-Software; ändert die Farben aller Bilder. Umschalten misst die Serie neu (zurück zu Schritt 2).",
+    camera_profile_default: "Kamera-Look (empfohlen)",
+    camera_profile_hint: "Im Zweifel beim Kamera-Look bleiben. Wenn du deine Keyframes in einer Raw-Software bearbeitet hast, nimm deren Profil, damit die Farben passen.",
+    camera_profile_more: "Mehr zum Farbprofil",
+    camera_profile_more_text: "Der Kamera-Look trifft die Farben der Kamera-JPEGs. Die anderen Profile kommen von einer installierten Raw-Software („Kamera: …“ sind die Bildstile der Kamera). Mit einem Profil gilt der Weißabgleich „wie aufgenommen“ so, wie das Profil ihn liest. Ein Profil kann Helligkeit und Farben etwas anders wirken lassen und macht schwache Farben kräftiger – ein Sternenhimmel wird dadurch rötlicher und rauschiger. Umschalten öffnet die Serie neu; der Flackerausgleich misst immer mit dem Kamera-Look, neu gemessen werden nur Bilder mit Weißabgleich „wie aufgenommen“.",
+    camera_profile_unmatched: "Für deine Kamera ist dieses Profil noch nicht abgeglichen – es kann dunkler wirken.",
+    camera_profile_missing: "Profil „{name}“ nicht mehr gefunden – es wird der Kamera-Look verwendet.",
+    camera_profile_keyframes: "Deine Keyframes wurden mit dem Profil „{name}“ bearbeitet.",
+    camera_profile_keyframes_take: "Dieses Profil nehmen",
+    camera_profile_keyframes_chosen: "Es ist gewählt.",
+    camera_profile_keyframes_absent: "Auf diesem Mac ist es nicht als Profildatei installiert; es bleibt bei der Auswahl oben.",
     day_night_keyed: "Deine bearbeiteten Keyframes legen die Helligkeit fest – „Tag ↔ Nacht“ ist deshalb aus. Einschalten, wenn der Regler bestimmen soll, wie viel vom echten Lichtwechsel im Video bleibt (der Anteil gilt dann statt der Kamerabelichtung).",
     auto_bright_tip: "Eine Serie, die zu dunkel wirkt (eine Nacht, wie fotografiert), wird einmal für alle Bilder auf eine gut sichtbare Helligkeit gehoben – nie dunkler. Aus, wenn die Nacht so dunkel bleiben soll, wie sie aufgenommen ist. Gilt nur, solange kein Keyframe bearbeitet und keine Helligkeit gezeichnet ist.",
     shape_title: "Helligkeit von Hand formen",
@@ -1222,6 +1247,7 @@ pub static DE: Texts = Texts {
     show_in_folder: "Im Ordner zeigen",
     overwrite_question: "Die Datei gibt es schon. Ersetzen?",
     needs_mac: "Videodateien kann Lapsewerk nur am Mac schreiben. Unter „Erweitert“: „Als Bildfolge“ geht überall.",
+    helper_missing: "Das Hilfsprogramm zum Video-Schreiben (lapsewerk-encode) fehlt neben Lapsewerk – das Programm ist wohl unvollständig oder beschädigt. Bitte Lapsewerk neu installieren. Unter „Erweitert“ geht „Als Bildfolge“ auch ohne.",
 };
 
 pub static EN: Texts = Texts {
@@ -1320,7 +1346,7 @@ pub static EN: Texts = Texts {
         "Choose the folder with the photos of your series (or drag it into the window). With RAW+JPEG, Lapsewerk takes the raws. Here you see how many photos there are, the interval and whether the camera skipped any.\n\nGo on with “Start analysis”.",
         "Lapsewerk measures every frame: how much does it flicker? Did the camera change exposure in steps? How much does the light change (a sunset, say)?\n\nThe curve shows brightness: grey as shot, orange as in the video, blue the scene’s light (how bright it really was outside, without the camera’s exposure: with frames equally bright it falls when the camera exposes longer). Click into it to see a frame.\n\n“Hints” lists flashes, headlights, burnt-out highlights and gaps. Flashes are replaced by neighbouring frames, gaps filled – you can turn both off.",
         "Create keyframes at the suggested points (“Create the suggested keyframes”) and adjust them. Start with the basics: exposure, white balance, contrast. Lapsewerk evens out the camera’s exposure steps itself – just set how it should look.\n\nMasks act on part of the picture: a gradient for the sky, a radial around the sun, a brush for buildings. “Copy to others …” copies, say, sharpening and colours to every keyframe.\n\n“Save keyframe” saves; what is still open is saved when you move on.",
-        "The defaults fit most series.\n\n• Day ↔ night: how much of the real change of light stays (10 % looks natural).\n• Black stays black: brightened night frames do not go flat.\n• Shape the brightness by hand: points on the curve make the video brighter or darker there.\n• Shake, dust, noise: turn on when needed.\n• Even the lens's vignetting (only with a lens profile): brightens the corners; better off at night.\n• Sharpen the video: crisper edges, slider from light to strong; weakened to a third towards the night in a series from day into night, off by itself for night series.\n\nUnder “Framing and camera move” the camera can slowly zoom in or pan.",
+        "The defaults fit most series.\n\n• Day ↔ night: how much of the real change of light stays (10 % looks natural).\n• Black stays black: brightened night frames do not go flat.\n• Shape the brightness by hand: points on the curve make the video brighter or darker there.\n• Shake, dust, noise: turn on when needed.\n• Even the lens's vignetting (only with a lens profile): brightens the corners; better off at night.\n• Sharpen the video: crisper edges, slider from light to strong; weakened to a third towards the night in a series from day into night, off by itself for night series.\n• Colour profile: when in doubt, the camera look. Take a raw software's profile only when your keyframes were edited with it (the app tells you then). A profile can make brightness and colours look a little different; for some cameras it is not matched yet and looks darker. A starry sky turns more reddish and noisier with it. The tooltip shows the name from the profile file.\n\nUnder “Framing and camera move” the camera can slowly zoom in or pan.",
         "Play the video, compare before/after with the slider, or step through frame by frame (arrow keys). An odd frame can be replaced by hand here.\n\n“Test video” quickly makes a small video with every effect – good for checking before the long export.",
         "Choose the format: 4K for editing, 4K or Full HD for watching and sharing, upright for phones (as a movie file on a Mac: ProRes for editing, HEVC otherwise). The frame rate sets the length (25 frames = 1 second).\n\n“Make the video” (“Make the frames” for a frame sequence) renders every frame at full quality. You can cancel at any time: a half-written movie is deleted, the frames of a sequence stay and “Resume” goes on from there. “Check delivery” reads every frame of a sequence and compares it with its checksum (after a copy to a NAS or a stick); “Resume” makes changed or missing frames again.\n\n“Add to queue” renders in the background while you go on with this or another project; progress and time left show at the bottom. Before it starts, Lapsewerk checks there is room.",
     ],
@@ -1473,8 +1499,8 @@ pub static EN: Texts = Texts {
     frame_format: "File format",
     tiff_detail: "16-bit, with a colour profile: works everywhere.",
     dpx_detail: "10-bit, with the curve above (Rec. 709 or sRGB, PQ or HLG for HDR): the film and broadcast standard.",
-    exr_detail: "Linear light as floating point, with HDR the highlights above white too: for grading (Resolve, Nuke). Large files.",
-    exr_detail_sdr: "Linear display light as floating point, 0 to 1 (above white only with HDR video): for grading (Resolve, Nuke). Large files.",
+    exr_detail: "Linear light as floating point, with HDR the highlights above white too: for programs that want EXR (Resolve, Nuke). Large files.",
+    exr_detail_sdr: "Linear display light as floating point, 0 to 1, clipped like the 16-bit TIFF (no more room for grading; above white only with HDR video): for programs that want EXR (Resolve, Nuke). Large files.",
     fps_short: "fps",
     light_even: "even",
     light_real: "as dark as it was",
@@ -1623,8 +1649,16 @@ pub static EN: Texts = Texts {
     lens_vignette_hint: "Brightens the darker corners (with the lens profile); better off at night, as it brightens the corners' noise too. Switching measures the series again (back to step 2); the centre may look a little darker afterwards, as the automatic lift lifts less.",
     lens_vignette_tip: "With the lens profile, brighten the darker corners too (as many raw editors do). In night series that brightens the corners' noise too, so it is off by default. The analysis is measured again afterwards.",
     camera_profile: "Colour profile",
-    camera_profile_default: "Camera look (default)",
-    camera_profile_hint: "A profile from installed raw software; changes the colours of all frames. Switching measures the series again (back to step 2).",
+    camera_profile_default: "Camera look (recommended)",
+    camera_profile_hint: "When in doubt, stay with the camera look. If you edited your keyframes in raw software, take its profile so the colours match.",
+    camera_profile_more: "More about the colour profile",
+    camera_profile_more_text: "The camera look matches the camera's JPEGs. The other profiles come from installed raw software (“Camera: …” are the camera's picture styles). With a profile, white balance “as shot” is what the profile reads. A profile can make brightness and colours look a little different and strengthens faint colours – a starry sky turns more reddish and noisier. Switching opens the series again; deflicker always measures with the camera look, and only frames with white balance “as shot” are measured again.",
+    camera_profile_unmatched: "This profile is not matched for your camera yet – it can look darker.",
+    camera_profile_missing: "Profile “{name}” no longer found – the camera look is used.",
+    camera_profile_keyframes: "Your keyframes were edited with the profile “{name}”.",
+    camera_profile_keyframes_take: "Use this profile",
+    camera_profile_keyframes_chosen: "It is chosen.",
+    camera_profile_keyframes_absent: "It is not installed as a profile file on this Mac; the choice above stays.",
     day_night_keyed: "Your edited keyframes set the brightness – so “Day ↔ night” is off. Turn it on to set with the slider how much of the real change of light stays in the video (the share then counts instead of the camera's exposure).",
     auto_bright_tip: "A sequence that shows too dark (a night as shot) is brought to a readable brightness, once for all frames – never darker. Off when the night should stay as dark as it was shot. Applies only while no keyframe is edited and no brightness is drawn.",
     shape_title: "Shape the brightness by hand",
@@ -1822,7 +1856,92 @@ pub static EN: Texts = Texts {
     show_in_folder: "Show in folder",
     overwrite_question: "The file exists. Replace it?",
     needs_mac: "Lapsewerk writes movie files on a Mac only. Under “Advanced”, “As a frame sequence” works everywhere.",
+    helper_missing: "The video writing helper (lapsewerk-encode) is missing beside Lapsewerk – the program seems incomplete or damaged. Please install Lapsewerk again. Under “Advanced”, “As a frame sequence” works without it.",
 };
+
+/// A camera profile's name in words for the app: the short names raw software gives a camera's
+/// picture styles (`Camera ST`, `Camera VV2`) spelled out, its own standard profile named without
+/// its maker. Names not known stay as they are (the command line always shows them as they are).
+#[must_use]
+pub fn camera_profile_name(lang: Lang, name: &str) -> String {
+    let de = lang == Lang::De;
+    let style = |s: &str| -> Option<&'static str> {
+        Some(match (s.to_ascii_lowercase().as_str(), de) {
+            ("st" | "standard", _) => "Standard",
+            ("vv" | "vivid", true) => "Lebhaft",
+            ("vv" | "vivid", false) => "Vivid",
+            ("vv2" | "vivid 2", true) => "Lebhaft 2",
+            ("vv2" | "vivid 2", false) => "Vivid 2",
+            ("nt" | "neutral", _) => "Neutral",
+            ("pt" | "portrait", true) => "Porträt",
+            ("pt" | "portrait", false) => "Portrait",
+            ("fl" | "film", _) => "Film",
+            ("in", _) => "Instant (IN)",
+            ("sh", true) => "Weich-hell (SH)",
+            ("sh", false) => "Soft high-key (SH)",
+            ("bw" | "b&w" | "black & white" | "black and white" | "monochrome" | "mono", true) => {
+                "Schwarzweiß"
+            }
+            ("bw" | "b&w" | "black & white" | "black and white" | "monochrome" | "mono", false) => {
+                "Black & white"
+            }
+            ("clear", true) => "Klar",
+            ("clear", false) => "Clear",
+            ("deep", true) => "Tief",
+            ("deep", false) => "Deep",
+            ("light", true) => "Hell",
+            ("light", false) => "Light",
+            ("landscape", true) => "Landschaft",
+            ("landscape", false) => "Landscape",
+            ("sunset", true) => "Sonnenuntergang",
+            ("sunset", false) => "Sunset",
+            ("night scene" | "night", true) => "Nachtszene",
+            ("night scene" | "night", false) => "Night scene",
+            ("autumn leaves" | "autumn", true) => "Herbstlaub",
+            ("autumn leaves" | "autumn", false) => "Autumn leaves",
+            ("sepia", _) => "Sepia",
+            ("faithful", true) => "Natürlich",
+            ("faithful", false) => "Faithful",
+            ("flat", true) => "Flach",
+            ("flat", false) => "Flat",
+            ("color" | "colour", true) => "Farbe",
+            ("color" | "colour", false) => "Colour",
+            _ => return None,
+        })
+    };
+    let n = name.trim();
+    if let Some(rest) = n.strip_prefix("Camera ") {
+        let rest = rest.trim();
+        let words = style(rest).map_or_else(|| rest.to_owned(), str::to_owned);
+        return format!("{}: {words}", if de { "Kamera" } else { "Camera" });
+    }
+    // The raw software's own profiles: named for what they are, not for their maker.
+    let maker = ["Adobe ", "ADOBE "];
+    if let Some(rest) = maker.iter().find_map(|m| n.strip_prefix(m)) {
+        let rest = rest.trim();
+        if rest.eq_ignore_ascii_case("standard") {
+            return if de {
+                "Standard-Profil der Raw-Software".to_owned()
+            } else {
+                "Raw software's standard profile".to_owned()
+            };
+        }
+        let words = style(rest).map_or_else(|| rest.to_owned(), str::to_owned);
+        return format!("{}: {words}", if de { "Raw-Software" } else { "Raw software" });
+    }
+    n.to_owned()
+}
+
+/// The profile's own name in a profile file's name ("<make> <model> <profile>.dcp", as raw software
+/// names them): from its maker's or "Camera" on, for [`camera_profile_name`]; else the name as it is.
+#[must_use]
+pub fn profile_name_in_file(stem: &str) -> &str {
+    [" Adobe ", " ADOBE ", " Camera "]
+        .iter()
+        .filter_map(|m| stem.find(m))
+        .min()
+        .map_or(stem, |i| stem[i..].trim_start())
+}
 
 /// The singular (`n` = 1) or plural of a pair, with `{n}` replaced by `n`.
 #[must_use]
@@ -2231,6 +2350,43 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn camera_profile_names_are_spelled_out_without_a_maker() {
+        assert_eq!(camera_profile_name(Lang::De, "Camera ST"), "Kamera: Standard");
+        assert_eq!(camera_profile_name(Lang::De, "Camera VV2"), "Kamera: Lebhaft 2");
+        assert_eq!(camera_profile_name(Lang::De, "Camera BW"), "Kamera: Schwarzweiß");
+        assert_eq!(
+            camera_profile_name(Lang::En, "Camera Landscape"),
+            "Camera: Landscape"
+        );
+        assert_eq!(camera_profile_name(Lang::En, "Camera XY"), "Camera: XY");
+        // The raw software's own profiles carry its maker's name, which the app does not show.
+        let maker = "Adobe";
+        let standard = format!("{maker} Standard");
+        assert_eq!(
+            camera_profile_name(Lang::De, &standard),
+            "Standard-Profil der Raw-Software"
+        );
+        for lang in [Lang::De, Lang::En] {
+            for n in ["Standard", "Color", "Monochrome", "Something new"] {
+                let n = format!("{maker} {n}");
+                assert!(!camera_profile_name(lang, &n).contains(maker), "{n}");
+            }
+        }
+        assert_eq!(camera_profile_name(Lang::De, "My own profile"), "My own profile");
+        // A missing profile is known by its file's name only: the camera in front goes.
+        let file = format!("Sony ZV-E10 {maker} Standard");
+        assert_eq!(
+            camera_profile_name(Lang::De, profile_name_in_file(&file)),
+            "Standard-Profil der Raw-Software"
+        );
+        assert_eq!(
+            camera_profile_name(Lang::En, profile_name_in_file("Sony ILCE-7M4 Camera Vivid")),
+            "Camera: Vivid"
+        );
+        assert_eq!(profile_name_in_file("My own profile"), "My own profile");
+    }
 
     #[test]
     fn what_differs_is_said_in_german() {

@@ -477,6 +477,9 @@ pub struct ProjectState {
     pub unknown: Vec<(usize, Vec<String>)>,
     /// Keyframes saved by another raw editor beside Lapsewerk's settings (that editor's edit does not show).
     pub other_editor: Vec<usize>,
+    /// The camera profile the keyframes' sidecars name (`crs:CameraProfile`), and how many name it:
+    /// said in step 4, offered there when installed.
+    pub keyframe_profile: Option<(String, usize)>,
     /// What happened to a damaged project file on opening (said in step 1 until closed).
     pub project_note: Option<String>,
     /// What the target held when last looked at, for which question (see `render_there`).
@@ -1200,7 +1203,9 @@ impl ProjectState {
         if self.finish.lens_vignette {
             put("--lens-vignette", None);
         }
-        if let Some(path) = self.finish.usable_camera_profile() {
+        // The profile chosen, also when its file is gone: the command keeps the choice, and a render
+        // from it says the profile is missing instead of quietly taking the camera look.
+        if let Some(path) = self.finish.camera_profile.as_ref() {
             put("--camera-profile", Some(path.to_string_lossy().into_owned()));
         }
         if self.skip.1 > 0 {
@@ -2315,6 +2320,7 @@ impl App {
             unreadable: Vec::new(),
             unknown: Vec::new(),
             other_editor: Vec::new(),
+            keyframe_profile: None,
             project_note: None,
             there_seen: std::sync::Mutex::new(None),
             kept_seen: std::sync::Mutex::new(None),
@@ -2799,6 +2805,10 @@ impl App {
         };
         if let Err(e) = checked {
             let text = match e {
+                // On a Mac a missing helper is a damaged installation, elsewhere there is none.
+                lapsewerk_video::Error::Helper(_) if cfg!(target_os = "macos") => {
+                    self.lang.t().helper_missing.to_owned()
+                }
                 lapsewerk_video::Error::Helper(_) => self.lang.t().needs_mac.to_owned(),
                 e => crate::text::reason(self.lang, &e.to_string()),
             };
@@ -3629,6 +3639,7 @@ impl App {
                 // Keyframes saved by another raw editor too, and sidecars nothing can read: said in step 3
                 // from the first look on (not only after a keyframe changes).
                 p.other_editor = o.seq.other_editor_beside();
+                p.keyframe_profile = o.seq.keyframes_camera_profile();
                 p.sidecar_keyframes = o.seq.keyframe_frames();
                 p.unknown = o.seq.unknown_settings();
                 let mut odd = o.seq.unreadable_sidecars();

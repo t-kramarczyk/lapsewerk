@@ -87,6 +87,9 @@ impl Reporter for Console {
     }
 }
 
+/// `--camera-profile camera-look`: the camera look, also over a project's profile.
+const CAMERA_LOOK: &str = "camera-look";
+
 const USAGE: &str = "\
 usage:
   lapsewerk import  <folder>   (frames, timing, exposure steps → <folder>/lapsewerk.json)
@@ -96,6 +99,7 @@ usage:
                     photos with their camera JPEG, at least 5 of a model, the more varied the better;
                     written where LightCraft and Lapsewerk read it)
   lapsewerk verify  <frames folder>   (every frame against its SHA256SUMS.txt; exit 1 when one differs)
+  lapsewerk --camera-profiles <folder>   (the DCP camera profiles installed for the folder's camera)
   lapsewerk render  <folder> --from-project [OPTIONS]   (exactly as set in the app; options given win)
   lapsewerk render  <folder> --out FILE.mov [--size WxH] [--position X,Y] [--move-from X,Y,ZOOM] [--move-to X,Y,ZOOM] [--fps 25] [--codec prores422hq|prores422|prores4444|hevc]
                     [--bitrate BPS] [--transfer srgb|rec709] [--hdr pq|hlg] [--hdr-peak EV] [--deflicker N] [--passes 1|2] [--verify] [--regional 6x4] [--denoise R] [--blend N] [--tween N] [--stabilize] [--dust] [--light-pollution F] [--reduce-stars F] [--star-trails N] [--sky X,Y,W,H] [--replace-outliers] [--fill-gaps] [--keep-light F] [--auto-brightness] [--base-look] [--render-jobs N] [--overwrite] [--sequence] [--frames tiff|dpx|exr] [--name NAME] [--timecode HH:MM:SS:FF] [--movie] [--resume] [--fit-orientation] [--sharpen F] [--subpixel] [--replace-frames N,N] [OPTIONS]
@@ -115,9 +119,10 @@ options:
                        (by default only the distortion is corrected)
   --camera-profile P   develop every frame with a DCP camera profile instead of the camera look (the
                        default): a profile's name as --camera-profiles lists it (case doesn't matter),
-                       or the path of a .dcp file; it changes the colours of all frames
+                       or the path of a .dcp file; it changes the colours of all frames;
+                       camera-look: the camera look (also over a project's profile, --from-project)
   --camera-profiles    list the DCP camera profiles installed for the series' camera (by raw software
-                       on this computer) and end
+                       on this computer) and end, nothing rendered: lapsewerk --camera-profiles FOLDER
   --reference X,Y,W,H  measure brightness for deflicker only in this part of the frame, as fractions
                        of the developed frame from the left and top: 0,0,1,0.4 is the upper 40 %
                        (the sky, without people, traffic or water moving below it)
@@ -172,7 +177,9 @@ render:
   --sequence           write the video as a folder of 16-bit TIFF frames (--out is the folder) instead
                        of a movie: works on every system, for Resolve, Premiere, After Effects
   --frames tiff|dpx|exr with --sequence: 16-bit TIFF (default), 10-bit DPX, or OpenEXR (half float,
-                       linear light: SDR white 1.0, HDR highlights above it; for grading)
+                       linear light, for programs that want EXR: SDR frames hold 0 to 1, clipped as in
+                       the 16-bit TIFF, so no more room in highlights or colours; only with --hdr do
+                       highlights go above 1.0)
   --name NAME          with --sequence: frames named NAME_000001.tif … instead of after the folder
                        (letters A-Z, digits, '-', '_', '.'); kept for --resume and verify
   --timecode HH:MM:SS:FF  the timecode of the first frame (e.g. 01:00:00:00 for a broadcast
@@ -236,6 +243,8 @@ struct Args {
     camera_profile: Option<String>,
     /// `--camera-profiles`: list the camera profiles for the series and end.
     list_camera_profiles: bool,
+    /// `--camera-profile camera-look`: the camera look asked for by name (over a project's profile).
+    camera_look_asked: bool,
     render: Option<RenderArgs>,
 }
 
@@ -314,6 +323,11 @@ fn main() -> ExitCode {
         Some("render") => parse(rest, true)
             .and_then(camera_profile_chosen)
             .and_then(|a| a.map_or(Ok(()), |a| run(&a))),
+        // `lapsewerk --camera-profiles FOLDER`: the list, as `analyze FOLDER --camera-profiles` gives it.
+        Some("--camera-profiles") if args.get(1).is_none_or(|a| a.starts_with("--")) => {
+            Err("folder missing: lapsewerk --camera-profiles FOLDER".to_owned())
+        }
+        Some("--camera-profiles") => parse(&args, false).and_then(camera_profile_chosen).map(|_| ()),
         Some("bench") => bench::run(rest),
         Some("import") => import(rest),
         Some("calibrate") => calibrate(rest),
@@ -446,6 +460,49 @@ fn from_project(args: Vec<String>) -> Result<Vec<String>, String> {
             kept.extend(saved.get(k..k + width).unwrap_or_default().iter().cloned());
         }
         k += width;
+    }
+    // The project's camera profile, when its file is gone (raw software updated or removed, another
+    // computer): not silently the camera look, which changes the colours of a delivery.
+    if !given.contains(&"--camera-profile") {
+        let in_command = kept
+            .windows(2)
+            .find(|w| w.first().is_some_and(|a| a == "--camera-profile"))
+            .and_then(|w| w.get(1).cloned());
+        // Projects saved before the command kept a missing profile have it in the settings only.
+        let in_settings = project
+            .app
+            .as_ref()
+            .and_then(|a| a.get("finish"))
+            .and_then(|f| f.get("cameraProfile"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        // The app writes both from one setting; they differ only when the file was edited by hand.
+        // The saved command is what renders (as for every other option): said, not guessed.
+        if let (Some(c), Some(s)) = (&in_command, &in_settings)
+            && c != s
+        {
+            eprintln!(
+                "lapsewerk: the project's settings name the camera profile {s}, its saved command {c}: the command's is used \
+                 (lapsewerk.json app.render; the app writes both alike when it saves)"
+            );
+        }
+        // Only the settings name one (a project saved before the command carried it, or edited by
+        // hand): the app renders with it, so the command line does too, and says so.
+        if in_command.is_none()
+            && let Some(s) = &in_settings
+            && Path::new(s).is_file()
+        {
+            eprintln!(
+                "lapsewerk: the project's camera profile {s} is taken from its settings \
+                 (lapsewerk.json app.finish; its saved command names none)"
+            );
+            kept.push("--camera-profile".to_owned());
+            kept.push(s.clone());
+        }
+        if let Some(p) = in_command.or(in_settings).filter(|p| !Path::new(p).is_file()) {
+            return Err(project_profile_missing(&p, &folder));
+        }
     }
     let mut out = vec!["render".to_owned(), folder.clone()];
     out.extend(kept);
@@ -985,11 +1042,21 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
             s => return Err(format!("unexpected argument `{s}`")),
         }
     }
-    let folder = folder.ok_or(USAGE)?;
+    let folder = folder.ok_or_else(|| {
+        if list_camera_profiles {
+            format!(
+                "folder missing: lapsewerk {} --camera-profiles FOLDER",
+                if render { "render" } else { "analyze" }
+            )
+        } else {
+            USAGE.to_owned()
+        }
+    })?;
     if !(64..=8192).contains(&edge) {
         return Err("--edge must be between 64 and 8192".into());
     }
-    let render = if render {
+    // Only listing the camera profiles (`render … --camera-profiles`): no movie, so no --out needed.
+    let render = if render && !list_camera_profiles {
         let out = out.ok_or(if sequence {
             "render needs --out FOLDER (the folder the frames go into)"
         } else {
@@ -1161,8 +1228,18 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
         lens_vignette,
         camera_profile,
         list_camera_profiles,
+        camera_look_asked: false,
         render,
     })
+}
+
+/// The message when the camera profile a project was set up with is no longer there.
+fn project_profile_missing(path: &str, folder: &str) -> String {
+    format!(
+        "the project's camera profile {path} is missing (raw software updated or removed, or another computer); nothing rendered, \
+         as the camera look would change the colours. Install the profile again, pick another (lapsewerk --camera-profiles {folder}, \
+         then --camera-profile NAME), or render with the camera look: --camera-profile camera-look"
+    )
 }
 
 /// `--camera-profiles` and `--camera-profile`: the profiles for the series' camera listed (then
@@ -1172,6 +1249,15 @@ fn camera_profile_chosen(mut args: Args) -> Result<Option<Args>, String> {
         return Ok(Some(args));
     }
     let given = args.camera_profile.clone().unwrap_or_default();
+    // The camera look asked for by name (over a project's profile, `--from-project`).
+    if !args.list_camera_profiles && given.eq_ignore_ascii_case(CAMERA_LOOK) {
+        args.camera_profile = None;
+        args.camera_look_asked = true;
+        if let Some(r) = args.render.as_mut() {
+            r.camera_profile = None;
+        }
+        return Ok(Some(args));
+    }
     // A file given: no search needed.
     let as_file = Path::new(&given);
     let path = if !args.list_camera_profiles && as_file.is_file() {
@@ -1211,7 +1297,16 @@ fn camera_profile_chosen(mut args: Args) -> Result<Option<Args>, String> {
                 );
                 let wide = found.iter().map(|p| p.name.chars().count()).max().unwrap_or(0);
                 for p in &found {
-                    println!("  {:wide$}  {}", p.name, p.path.display());
+                    println!(
+                        "  {:wide$}  {}{}",
+                        p.name,
+                        p.path.display(),
+                        if p.brightness_matched {
+                            ""
+                        } else {
+                            "  (not brightness-matched for this camera yet: can look darker)"
+                        }
+                    );
                 }
             }
             return Ok(None);
@@ -1747,8 +1842,26 @@ fn run(args: &Args) -> Result<(), String> {
         hot_pixels: args.hot_pixels,
         lens_vignette: args.lens_vignette,
         camera_profile: args.camera_profile.as_ref().map(PathBuf::from),
+        camera_look_asked: args.camera_look_asked,
     };
     let (mut seq, mut plan) = lapsewerk_studio::open(&files, &open, &console)?;
+    // The profile the keyframes were edited with (in their sidecars), when another one develops.
+    if let Some((name, n)) = seq.keyframes_camera_profile() {
+        let using = seq.camera_profile().map(|p| p.name.clone());
+        if using.as_deref().is_none_or(|u| !u.eq_ignore_ascii_case(&name)) {
+            let installed = lapsewerk_develop::camera_profile::named(&seq.camera_profiles(), &name).is_some();
+            println!(
+                "colour:        {n} keyframe(s) were edited with the camera profile \"{name}\"{}",
+                if installed {
+                    format!(
+                        " (installed: --camera-profile \"{name}\" develops with it, as the keyframes were seen)"
+                    )
+                } else {
+                    " (not installed here as a .dcp file: --camera-profiles lists those that are)".to_owned()
+                }
+            );
+        }
+    }
     // Auto transition, as the app does it: keyframes made and never edited follow the edited ones.
     let followed = lapsewerk_studio::cache::follow_edited_in(&mut seq, &args.folder)?;
     let kept = lapsewerk_studio::cache::untouched_kept_in(&seq, &args.folder);
@@ -2361,6 +2474,48 @@ fn csv_field(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listing_profiles_without_a_folder_says_so_briefly() {
+        for render in [true, false] {
+            let e = parse(&["--camera-profiles".to_owned()], render)
+                .err()
+                .unwrap_or_default();
+            assert!(e.starts_with("folder missing") && !e.contains("usage"), "{e}");
+        }
+        // Without --camera-profiles a missing folder still gives the usage.
+        assert!(parse(&[], true).err().unwrap_or_default().contains("usage"));
+    }
+
+    #[test]
+    fn a_projects_missing_camera_profile_is_not_rendered_quietly() {
+        let dir = std::env::temp_dir().join(format!("lapsewerk-missing-profile-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(
+            dir.join("lapsewerk.json"),
+            r#"{"lapsewerk":1,"frames":[{"file":"a.ARW"}],"app":{"render":["--out","x.mov","--camera-profile","/nonexistent/x.dcp"]}}"#,
+        );
+        let folder = dir.to_string_lossy().into_owned();
+        let args = |extra: &[&str]| {
+            ["render", folder.as_str(), "--from-project"]
+                .iter()
+                .chain(extra)
+                .map(|s| (*s).to_owned())
+                .collect::<Vec<_>>()
+        };
+        // the saved profile is gone: an error that says how to go on, not the camera look
+        assert!(
+            from_project(args(&[]))
+                .err()
+                .is_some_and(|e| e.contains("--camera-profile camera-look"))
+        );
+        // the camera look asked for: the project's profile left out
+        let given = from_project(args(&["--camera-profile", "camera-look"]));
+        assert!(given.is_ok_and(
+            |a| !a.iter().any(|s| s.contains("nonexistent")) && a.iter().any(|s| s == "camera-look")
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn verify_says_each_kind_with_its_frames() {

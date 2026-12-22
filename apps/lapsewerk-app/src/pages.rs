@@ -2210,6 +2210,8 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
         edge: SMALL,
     });
     let thumb = thumb.and_then(|k| app.previews.get_or_near(k, 0.0, None));
+    // While the series opens or measures, the choices that open it again wait (a click went unheard).
+    let busy = app.task.is_some();
     let Some(p) = &mut app.project else { return };
     let estimate = p.flicker_estimate();
     // Whether the night sky work finds a sky in the first frame (looked for once, when used).
@@ -2228,6 +2230,7 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
     let mut lens_vignette_to = None;
     // The camera profiles installed for the series' camera, and the one chosen.
     let camera_profiles = p.camera_profiles.clone();
+    let keyframe_profile = p.keyframe_profile.clone();
     let mut camera_profile_to: Option<Option<std::path::PathBuf>> = None;
     let column = 780.0f32.min(ui.available_width());
     let pad = ((ui.available_width() - column) / 2.0).max(0.0);
@@ -2279,6 +2282,122 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
                         }
                         ui.checkbox(&mut f.thorough, t.thorough);
                     });
+                    // The colour profile, right below the deflicker: the base of every frame's colours. Shown
+                    // when raw software installed profiles for this camera, or one is chosen or named
+                    // by the keyframes.
+                    let chosen = f.camera_profile.clone();
+                    // Chosen, but its file is gone (raw software updated, another Mac): the camera
+                    // look develops, and the choice says so instead of showing the profile as set.
+                    let usable = f.usable_camera_profile();
+                    let missing = chosen.as_ref().filter(|_| usable.is_none());
+                    let name_of = |c: &std::path::PathBuf| {
+                        camera_profiles.iter().find(|p| &p.path == c).map_or_else(
+                            || {
+                                c.file_stem()
+                                    .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+                            },
+                            |p| p.name.clone(),
+                        )
+                    };
+                    if !camera_profiles.is_empty() || chosen.is_some() || keyframe_profile.is_some() {
+                        let shown = usable.as_ref().map_or_else(
+                            || t.camera_profile_default.to_owned(),
+                            |c| crate::text::camera_profile_name(lang, &name_of(c)),
+                        );
+                        ui.add_enabled_ui(!busy, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(t.camera_profile);
+                                let combo = egui::ComboBox::from_id_salt("camera_profile")
+                                    .selected_text(shown)
+                                    .show_ui(ui, |ui| {
+                                        if ui
+                                            .selectable_label(usable.is_none(), t.camera_profile_default)
+                                            .clicked()
+                                        {
+                                            camera_profile_to = Some(None);
+                                        }
+                                        for cp in &camera_profiles {
+                                            let on = usable.as_ref() == Some(&cp.path);
+                                            let label = crate::text::camera_profile_name(lang, &cp.name);
+                                            if ui
+                                                .selectable_label(on, label)
+                                                .on_hover_text(&cp.name)
+                                                .clicked()
+                                            {
+                                                camera_profile_to = Some(Some(cp.path.clone()));
+                                            }
+                                        }
+                                    });
+                                // The name the profile file gives itself (its own words, read at run time).
+                                if let Some(c) = usable.as_ref() {
+                                    combo.response.on_hover_text(name_of(c));
+                                }
+                            });
+                            // A profile without a tone curve of its own, for a camera whose brightness
+                            // under it was not measured: it may look darker than the camera look.
+                            if usable
+                                .as_ref()
+                                .and_then(|c| camera_profiles.iter().find(|p| &p.path == c))
+                                .is_some_and(|p| !p.brightness_matched)
+                            {
+                                ui.label(
+                                    RichText::new(t.camera_profile_unmatched)
+                                        .color(theme::WARN)
+                                        .size(12.5),
+                                );
+                            }
+                            if let Some(c) = missing {
+                                ui.label(
+                                    RichText::new(t.camera_profile_missing.replace(
+                                        "{name}",
+                                        &crate::text::camera_profile_name(
+                                            lang,
+                                            crate::text::profile_name_in_file(&name_of(c)),
+                                        ),
+                                    ))
+                                    .color(theme::WARN)
+                                    .size(12.5),
+                                );
+                            }
+                            // The profile the keyframes were edited with: said, and offered when installed.
+                            if let Some((name, _)) = &keyframe_profile {
+                                let said = t
+                                    .camera_profile_keyframes
+                                    .replace("{name}", &crate::text::camera_profile_name(lang, name));
+                                let found = lapsewerk_develop::camera_profile::named(&camera_profiles, name);
+                                // One label for the sentences (one space between them), the button beside.
+                                ui.horizontal_wrapped(|ui| match found {
+                                    Some(cp) if usable.as_ref() == Some(&cp.path) => {
+                                        ui.label(theme::small(format!(
+                                            "{said} {}",
+                                            t.camera_profile_keyframes_chosen
+                                        )));
+                                    }
+                                    Some(cp) => {
+                                        ui.label(theme::small(&said));
+                                        if ui.small_button(t.camera_profile_keyframes_take).clicked() {
+                                            camera_profile_to = Some(Some(cp.path.clone()));
+                                        }
+                                    }
+                                    None => {
+                                        ui.label(theme::small(format!(
+                                            "{said} {}",
+                                            t.camera_profile_keyframes_absent
+                                        )));
+                                    }
+                                });
+                            }
+                            // One or two sentences; the rest behind "more" (and in the step's help).
+                            ui.label(theme::small(t.camera_profile_hint));
+                            egui::CollapsingHeader::new(theme::small(t.camera_profile_more))
+                                .id_salt("camera_profile_more")
+                                .default_open(false)
+                                .show(ui, |ui| {
+                                    ui.label(theme::small(t.camera_profile_more_text));
+                                });
+                        });
+                        ui.add_space(4.0);
+                    }
                     let mut day_night = f.keep_light.is_some();
                     if light > 1.0 || day_night {
                         let name = if recommend {
@@ -2371,43 +2490,6 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
                             lens_vignette_to = Some(on);
                         }
                         ui.label(theme::small(t.lens_vignette_hint));
-                        ui.add_space(4.0);
-                    }
-                    // Only when raw software installed profiles for this camera.
-                    if !camera_profiles.is_empty() {
-                        let chosen = f.camera_profile.clone();
-                        let shown = chosen
-                            .as_ref()
-                            .map(|c| {
-                                camera_profiles.iter().find(|p| &p.path == c).map_or_else(
-                                    || {
-                                        c.file_stem()
-                                            .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
-                                    },
-                                    |p| p.name.clone(),
-                                )
-                            })
-                            .unwrap_or_else(|| t.camera_profile_default.to_owned());
-                        ui.horizontal(|ui| {
-                            ui.label(t.camera_profile);
-                            egui::ComboBox::from_id_salt("camera_profile")
-                                .selected_text(shown)
-                                .show_ui(ui, |ui| {
-                                    if ui
-                                        .selectable_label(chosen.is_none(), t.camera_profile_default)
-                                        .clicked()
-                                    {
-                                        camera_profile_to = Some(None);
-                                    }
-                                    for cp in &camera_profiles {
-                                        let on = chosen.as_ref() == Some(&cp.path);
-                                        if ui.selectable_label(on, cp.name.as_str()).clicked() {
-                                            camera_profile_to = Some(Some(cp.path.clone()));
-                                        }
-                                    }
-                                });
-                        });
-                        ui.label(theme::small(t.camera_profile_hint));
                         ui.add_space(4.0);
                     }
                     // The brightness shaped by hand, on the curve (as a holy-grail curve).

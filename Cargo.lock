@@ -4803,7 +4803,7 @@ dependencies = [
 
 [[package]]
 name = "lapsewerk-app"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "eframe",
@@ -4820,7 +4820,7 @@ dependencies = [
 
 [[package]]
 name = "lapsewerk-cli"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "ctrlc",
  "lapsewerk-core",
@@ -4831,11 +4831,11 @@ dependencies = [
 
 [[package]]
 name = "lapsewerk-core"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "lapsewerk-develop"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "lapsewerk-core",
  "lightcraft-codecs",
@@ -4850,7 +4850,7 @@ dependencies = [
 
 [[package]]
 name = "lapsewerk-studio"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "lapsewerk-core",
@@ -4861,7 +4861,7 @@ dependencies = [
 
 [[package]]
 name = "lapsewerk-video"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "flate2",
@@ -4982,7 +4982,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-catalog"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "chrono",
  "craft-i18n",
@@ -5003,7 +5003,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-codecs"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "bytemuck",
  "craft-cms",
@@ -5029,7 +5029,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-color"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "craft-color-transform",
  "lightcraft-geom",
@@ -5039,7 +5039,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-denoise-core"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "lightcraft-raster",
  "miniz_oxide 0.9.1",
@@ -5054,7 +5054,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-develop"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "craft-mime",
  "lightcraft-color",
@@ -5067,7 +5067,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-engine"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "ab_glyph",
  "chrono",
@@ -5120,7 +5120,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-faces"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "matrixmultiply",
  "ndarray",
@@ -5134,7 +5134,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-fetch"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "craft-http-url",
  "log",
@@ -5148,7 +5148,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-film"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "libm",
 ]
@@ -5156,7 +5156,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-geocode"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "craft-zip",
  "libc",
@@ -5166,7 +5166,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-geom"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "serde",
 ]
@@ -5174,7 +5174,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-gpu"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "bytemuck",
  "lightcraft-color",
@@ -5191,7 +5191,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-inpaint"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "craft-develop",
  "rayon",
@@ -5200,7 +5200,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-lensdb"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "craft-xml",
  "libc",
@@ -5211,7 +5211,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-merge"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "lightcraft-codecs",
  "lightcraft-color",
@@ -5229,7 +5229,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-meta"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "chrono",
  "craft-heif",
@@ -5244,7 +5244,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-pipeline"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "craft-cms",
  "craft-color",
@@ -5268,7 +5268,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-preview"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "craft-image-codecs",
  "libc",
@@ -5280,7 +5280,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-raster"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "lightcraft-color",
  "lightcraft-geom",
@@ -5291,7 +5291,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-raw"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "chrono",
  "craft-color",
@@ -5313,7 +5313,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-scenes"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "lightcraft-color",
  "lightcraft-raster",
@@ -5324,7 +5324,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-slideshow"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "lightcraft-raster",
  "serde",
@@ -5334,12 +5334,12 @@ dependencies = [
 [[package]]
 name = "lightcraft-sysmem"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 
 [[package]]
 name = "lightcraft-ui-egui"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "craft",
  "craft-update",
@@ -5367,7 +5367,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-wincolor"
 version = "0.23.0"
-source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=e4ffe0afd086fcbbc5b37452f786879ccddc8fb3#e4ffe0afd086fcbbc5b37452f786879ccddc8fb3"
+source = "git+https://github.com/t-kramarczyk/lightcraft-lapsewerk?rev=b851bad5561745a940e02a83f1baf4bea23e9588#b851bad5561745a940e02a83f1baf4bea23e9588"
 dependencies = [
  "windows-sys 0.61.2",
 ]

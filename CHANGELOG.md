@@ -1,5 +1,67 @@
 # Änderungen
 
+## 0.4.1 (22.12.2026)
+
+- **Kräftige Farben laufen weich aus:** Sehr gesättigte Flächen – ein türkiser Bergsee, ein heller blauer Himmel –
+  wurden seit 0.4.0 am Rand des Farbraums hart abgeschnitten (ein Farbkanal stand flächig auf 0 oder Weiß). Jetzt
+  werden diese Farben kurz vor dem Rand sanft zurückgenommen; normale Farben bleiben unverändert (LightCraft-Patch).
+- **DCP-Profil so hell wie in der Raw-Software (Sony ZV-E10, A7 IV, a6100, a6400, a6600):** Mit `--camera-profile` bzw.
+  dem Profil aus Schritt 4 wurden Serien dieser Kameras etwa 5 L* dunkler als in der Raw-Software, mit der die
+  Keyframes bearbeitet wurden. Die Belichtungs-Anpassung je Kamera ist jetzt nachgemessen eingetragen (ZV-E10 an
+  bearbeiteten Keyframes, A7 IV am ganzen Film, weil der mit dem Keyframe-Wert gut 4 L* zu dunkel blieb); a6100, a6400 und a6600 haben denselben Sensor wie die ZV-E10 und bekommen ihren Wert. Für eine Kamera,
+  die noch nicht vermessen ist (etwa die A6700), sagt Schritt 4 gelb „Für deine Kamera ist dieses Profil noch nicht
+  abgeglichen – es kann dunkler wirken“, das Protokoll eine Zeile `colour:`. Profile mit eigener Tonkurve (die
+  Bildstile „Kamera: …“) betrifft das nicht.
+- **Farbprofil: „Wie aufgenommen“ stimmt:** Keyframes mit Weißabgleich „Wie aufgenommen“ – und Serien ganz ohne
+  Keyframes – bekamen mit einem DCP-Profil die Farbtemperatur, die der Kamera-Look misst, nicht die des Profils. Bei
+  der Sony A7 IV waren das gut 500 K zu kühl und grünlicher, bei der ZV-E10 und A6700 wenig. Jetzt liest Lapsewerk
+  „wie aufgenommen“ mit dem Profil, wie die Raw-Software es tut. Eingestellte Kelvin-Werte galten schon vorher auf
+  der Skala des Profils. Ein mit Profil rötlicherer Sternenhimmel ist kein Fehler: Das Profil verstärkt schwache Farben.
+
+- **Kommandozeile über Homebrew schreibt wieder Filme:** `lapsewerk` fand sein Hilfsprogramm zum Video-Schreiben
+  nicht, wenn es über einen Link gestartet wurde (so legt Homebrew es an). Jetzt sucht es neben der echten Datei im
+  App-Paket. Fehlt das Hilfsprogramm am Mac wirklich, sagt Lapsewerk das klar („neu installieren“) statt „nur am Mac“.
+- **Farbprofil verständlicher (Schritt 4):** Die Profile heißen in der App, was sie sind – „Kamera: Standard“,
+  „Kamera: Lebhaft“, „Kamera: Neutral“, „Standard-Profil der Raw-Software“ – statt Kürzeln wie „Camera VV“; der Name
+  aus der Profildatei steht im Tooltip. Die Auswahl steht jetzt direkt unter „Flackern entfernen“, der Standard heißt
+  „Kamera-Look (empfohlen)“. Sichtbar ist nur ein kurzer Rat („Im Zweifel beim Kamera-Look bleiben …“), der Rest
+  steht unter „Mehr zum Farbprofil“ und in der Hilfe (?) zu Schritt 4 – auch, dass ein Sternenhimmel mit Profil
+  rötlicher und rauschiger wird. Die Kommandozeile zeigt weiter die Originalnamen.
+- **Profil wechseln misst nicht mehr alles neu:** Der Flackerausgleich misst immer mit dem Kamera-Look. Nach einem
+  Profilwechsel misst Lapsewerk deshalb nur die Bilder neu, deren Weißabgleich „wie aufgenommen“ das Profil anders
+  liest; Serien mit eingestelltem Weißabgleich (Kelvin) behalten ihre Analyse ganz. Das Ergebnis ist bitgleich zu
+  einer frischen Messung.
+- **Profil der Keyframes wird genannt:** Wurden deine XMP-Keyframes mit einem bestimmten Profil bearbeitet, sagt
+  Schritt 4 das und bietet es mit einem Klick an, wenn es installiert ist (gewählt wird nichts von selbst). Das
+  Protokoll der Kommandozeile nennt es in einer Zeile `colour:`.
+- **Verschwundenes Profil:** Ist die gewählte Profildatei nicht mehr da (Raw-Software aktualisiert, anderer Mac),
+  zeigt Schritt 4 das gelb an, statt das Profil weiter als gewählt anzuzeigen; die App rechnet mit dem Kamera-Look.
+  Die Wahl bleibt im Projekt und im gespeicherten Befehl erhalten. `lapsewerk render ORDNER --from-project` rechnet
+  dann nicht still mit anderen Farben, sondern bricht mit einer klaren Meldung ab: Profil wieder installieren, ein
+  anderes wählen oder bewusst `--camera-profile camera-look` angeben.
+  Während die Serie geöffnet oder gemessen wird, ist die Auswahl gesperrt (ein Klick ging dort bisher verloren).
+- **`--camera-profiles` ohne `--out`:** Die Liste der Profile geht jetzt auch als `lapsewerk --camera-profiles ORDNER`
+  und mit `render` ohne Zieldatei. Ohne Ordner kommt eine kurze Meldung statt der ganzen Hilfe.
+- **Protokoll:** Bei Nachschärfung „zur Nacht hin abschwächen“ nennt die Zeile `sharpen:`, ab welchem Bild sie
+  schwächer wird und wo sie am schwächsten ist. Raws ohne `--keep-light` bekommen immer eine Zeile `exposure:`.
+- **`verify` unterscheidet Retusche und Schaden:** Ein Bild, das jemand bearbeitet und kleiner gespeichert hat (etwa als
+  8-Bit-TIFF), heißt jetzt „changed“, nicht mehr „cut short“; „cut short“ bleibt Bildern, die nicht vollständig lesbar
+  sind – wie beim Fortsetzen.
+- **Klarere Texte:** Die EXR-Hilfe sagt ehrlich, dass SDR-EXR wie das 16-Bit-TIFF bei 1,0 abgeschnitten sind (nicht mehr
+  Reserve fürs Grading). Nach einem Fortsetzen nennt `INFO.txt` bei den Farben, welche Bilder dieser Lauf gezählt hat.
+- **Für Entwickler:** Ein normaler `cargo build --release` legt `lapsewerk-encode` neben die Programme in
+  `target/release`, auch nach einem Paketbau in denselben Ordner.
+- **Lizenzliste vollständig:** `THIRD-PARTY-LICENSES.txt` stand noch auf dem Stand von 0.2.0 (LightCraft 0.21.1) und
+  nannte 178 der Bausteine im Programm nicht. Sie ist neu erzeugt (alle 735 Bausteine für macOS und Linux mit ihren
+  Lizenztexten), und eine automatische Prüfung schlägt jetzt fehl, wenn sie nicht mehr zu den Abhängigkeiten passt.
+- **Kleinigkeiten:** `lapsewerk --camera-profiles ORDNER` markiert Profile, deren Helligkeit für die Kamera noch nicht
+  abgeglichen ist; `lapsewerk render --camera-profiles` ohne Ordner gibt die kurze Meldung statt der ganzen Hilfe. Im
+  Protokoll steht der Hinweis „nicht abgeglichen“ nach der Zeile mit dem Profil, und `--camera-profile camera-look`
+  sagt, dass ein Profil bewusst weggelassen wurde. Schritt 4 nennt ein verschwundenes Profil mit demselben Namen wie
+  die Auswahl. Weichen in `lapsewerk.json` die Einstellungen und der gespeicherte Befehl beim Profil voneinander ab
+  (nur nach Hand-Bearbeitung), sagt `--from-project` das; es gilt der gespeicherte Befehl (`app.render`).
+- Anleitung und README: Farbprofil in Schritt 4, im Abschnitt „Farben“ und in den Optionen; Status 0.4.
+
 ## 0.4.0 (21.12.2026)
 
 **Für Umsteiger von 0.3:** Lapsewerk rechnet mit dem LightCraft-Stand vom Dezember. Bestehende Projekte öffnen wie

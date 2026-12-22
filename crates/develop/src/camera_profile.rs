@@ -39,6 +39,8 @@ pub struct FoundProfile {
     /// The camera it was made for (`UniqueCameraModel`).
     pub camera_model: String,
     pub path: PathBuf,
+    /// Whether its brightness is matched for the camera ([`brightness_matched`]).
+    pub brightness_matched: bool,
 }
 
 /// A camera profile read for developing ([`crate::Sequence::use_camera_profile`]).
@@ -51,6 +53,9 @@ pub struct CameraProfile {
     pub path: PathBuf,
     /// A fingerprint of the file's content (never 0).
     pub fingerprint: u64,
+    /// Whether it has a tone curve of its own (else LightCraft's default curve, shifted by the camera's
+    /// measured exposure offset, develops it).
+    pub own_tone: bool,
 }
 
 impl CameraProfile {
@@ -67,6 +72,7 @@ impl CameraProfile {
             camera_model: p.camera_model.trim().to_owned(),
             path: path.to_path_buf(),
             fingerprint: loaded.fingerprint,
+            own_tone: p.color.profile.tone_curve.is_some(),
         };
         Ok((info, loaded))
     }
@@ -135,6 +141,7 @@ pub fn find_in(dirs: &[PathBuf], make: &str, model: &str) -> Vec<FoundProfile> {
                 continue;
             }
             out.push(FoundProfile {
+                brightness_matched: brightness_matched(p.own_tone, make, model),
                 name: p.name,
                 camera_model: p.camera_model,
                 path: p.path,
@@ -143,6 +150,17 @@ pub fn find_in(dirs: &[PathBuf], make: &str, model: &str) -> Vec<FoundProfile> {
     }
     out.sort_by_key(|p| p.name.to_lowercase());
     out
+}
+
+/// Whether a profile renders the camera `make` `model` as bright as the raw software that made it: one with a
+/// tone curve of its own does; one without (a camera's standard profile) does only for a camera whose exposure
+/// offset was measured (LightCraft's `default_tone::measured_camera_ev`); for another it can look darker or lighter.
+#[must_use]
+pub fn brightness_matched(own_tone: bool, make: &str, model: &str) -> bool {
+    // the model without the maker some cameras put in front of it ("SONY ILCE-6400")
+    own_tone
+        || lightcraft_engine::pipeline::default_tone::measured_camera_ev(make, &model_only(make, model))
+            .is_some()
 }
 
 /// The profile among `found` that `name` names (its name, case and spacing aside).
@@ -206,6 +224,15 @@ fn name_of(profile_name: &str, path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_profile_without_its_own_tone_is_matched_only_for_a_measured_camera() {
+        use super::brightness_matched;
+        assert!(brightness_matched(true, "SONY", "ILCE-6700"));
+        assert!(!brightness_matched(false, "SONY", "ILCE-6700"));
+        assert!(brightness_matched(false, "SONY", "ILCE-6400"));
+        assert!(brightness_matched(false, "SONY", "SONY ILCE-6400"));
+    }
+
     use super::*;
     use lightcraft_raw::dcp::{DcpProfile, write_dcp};
     use lightcraft_raw::{ColorData, Mat3};
