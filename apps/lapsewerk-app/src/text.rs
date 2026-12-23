@@ -428,6 +428,14 @@ pub struct Texts {
     pub camera_profile_more_text: &'static str,
     /// The chosen profile's brightness is not matched for this camera.
     pub camera_profile_unmatched: &'static str,
+    /// A colour look of the raw software (a profile written as XMP) develops without its tone curve.
+    pub camera_profile_look_curve: &'static str,
+    /// The details of [`Self::camera_profile_look_curve`], on hover.
+    pub camera_profile_look_curve_tip: &'static str,
+    /// The camera look in the list when the keyframes' profile is recommended instead.
+    pub camera_profile_camera_look: &'static str,
+    /// A night throughout (a starry sky) with a profile chosen: the camera look is recommended.
+    pub camera_profile_night: &'static str,
     /// The chosen profile's file is gone; {name}.
     pub camera_profile_missing: &'static str,
     /// The keyframes' sidecars name a profile; {name}.
@@ -1043,8 +1051,12 @@ pub static DE: Texts = Texts {
     camera_profile_default: "Kamera-Look (empfohlen)",
     camera_profile_hint: "Im Zweifel beim Kamera-Look bleiben. Wenn du deine Keyframes in einer Raw-Software bearbeitet hast, nimm deren Profil, damit die Farben passen.",
     camera_profile_more: "Mehr zum Farbprofil",
-    camera_profile_more_text: "Der Kamera-Look trifft die Farben der Kamera-JPEGs. Die anderen Profile kommen von einer installierten Raw-Software („Kamera: …“ sind die Bildstile der Kamera). Mit einem Profil gilt der Weißabgleich „wie aufgenommen“ so, wie das Profil ihn liest. Ein Profil kann Helligkeit und Farben etwas anders wirken lassen und macht schwache Farben kräftiger – ein Sternenhimmel wird dadurch rötlicher und rauschiger. Umschalten öffnet die Serie neu; der Flackerausgleich misst immer mit dem Kamera-Look, neu gemessen werden nur Bilder mit Weißabgleich „wie aufgenommen“.",
+    camera_profile_more_text: "Der Kamera-Look trifft die Farben der Kamera-JPEGs. Die anderen Profile kommen von einer installierten Raw-Software („Kamera: …“ sind die Bildstile der Kamera). Mit einem Profil gilt der Weißabgleich „wie aufgenommen“ so, wie das Profil ihn liest. Ein Profil kann Helligkeit und Farben etwas anders wirken lassen und macht schwache Farben kräftiger – ein Sternenhimmel wird dadurch rötlicher und rauschiger und flackert leichter. Die Farb-Looks der Raw-Software rechnet Lapsewerk ohne ihre eigene Tonkurve – Kontrast wie das Standard-Profil, deshalb sieht etwa der Farb-Look „Farbe“ dem Standard-Profil sehr ähnlich. Umschalten öffnet die Serie neu; der Flackerausgleich misst immer mit dem Kamera-Look, neu gemessen werden nur Bilder mit Weißabgleich „wie aufgenommen“.",
     camera_profile_unmatched: "Für deine Kamera ist dieses Profil noch nicht abgeglichen – es kann dunkler wirken.",
+    camera_profile_look_curve: "Wirkt im Kontrast wie das Standard-Profil.",
+    camera_profile_look_curve_tip: "Lapsewerk rechnet diesen Farb-Look ohne seine eigene Tonkurve – Kontrast wie das Standard-Profil.",
+    camera_profile_camera_look: "Kamera-Look",
+    camera_profile_night: "Nachtserie: Hier ist der Kamera-Look empfohlen – mit einem Farbprofil flackert und rauscht der Nachthimmel mehr.",
     camera_profile_missing: "Profil „{name}“ nicht mehr gefunden – es wird der Kamera-Look verwendet.",
     camera_profile_keyframes: "Deine Keyframes wurden mit dem Profil „{name}“ bearbeitet.",
     camera_profile_keyframes_take: "Dieses Profil nehmen",
@@ -1652,8 +1664,12 @@ pub static EN: Texts = Texts {
     camera_profile_default: "Camera look (recommended)",
     camera_profile_hint: "When in doubt, stay with the camera look. If you edited your keyframes in raw software, take its profile so the colours match.",
     camera_profile_more: "More about the colour profile",
-    camera_profile_more_text: "The camera look matches the camera's JPEGs. The other profiles come from installed raw software (“Camera: …” are the camera's picture styles). With a profile, white balance “as shot” is what the profile reads. A profile can make brightness and colours look a little different and strengthens faint colours – a starry sky turns more reddish and noisier. Switching opens the series again; deflicker always measures with the camera look, and only frames with white balance “as shot” are measured again.",
+    camera_profile_more_text: "The camera look matches the camera's JPEGs. The other profiles come from installed raw software (“Camera: …” are the camera's picture styles). With a profile, white balance “as shot” is what the profile reads. A profile can make brightness and colours look a little different and strengthens faint colours – a starry sky turns more reddish, noisier and flickers more easily. Lapsewerk develops the raw software's colour looks without their own tone curve – contrast as with the standard profile, so the colour look “Colour” looks much like the standard profile. Switching opens the series again; deflicker always measures with the camera look, and only frames with white balance “as shot” are measured again.",
     camera_profile_unmatched: "This profile is not matched for your camera yet – it can look darker.",
+    camera_profile_look_curve: "Looks like the standard profile in contrast.",
+    camera_profile_look_curve_tip: "Lapsewerk develops this colour look without its own tone curve – contrast as with the standard profile.",
+    camera_profile_camera_look: "Camera look",
+    camera_profile_night: "A night series: the camera look is recommended here – with a colour profile, the night sky flickers more and is noisier.",
     camera_profile_missing: "Profile “{name}” no longer found – the camera look is used.",
     camera_profile_keyframes: "Your keyframes were edited with the profile “{name}”.",
     camera_profile_keyframes_take: "Use this profile",
@@ -1926,8 +1942,16 @@ pub fn camera_profile_name(lang: Lang, name: &str) -> String {
                 "Raw software's standard profile".to_owned()
             };
         }
+        // its colour looks (profiles written as XMP on the standard profile): one name for all of them
         let words = style(rest).map_or_else(|| rest.to_owned(), str::to_owned);
-        return format!("{}: {words}", if de { "Raw-Software" } else { "Raw software" });
+        return format!(
+            "{}: {words}",
+            if de {
+                "Farb-Look der Raw-Software"
+            } else {
+                "Raw software's colour look"
+            }
+        );
     }
     n.to_owned()
 }
@@ -2367,6 +2391,14 @@ mod tests {
         assert_eq!(
             camera_profile_name(Lang::De, &standard),
             "Standard-Profil der Raw-Software"
+        );
+        assert_eq!(
+            camera_profile_name(Lang::De, &format!("{maker} Color")),
+            "Farb-Look der Raw-Software: Farbe"
+        );
+        assert_eq!(
+            camera_profile_name(Lang::De, &format!("{maker} Vivid")),
+            "Farb-Look der Raw-Software: Lebhaft"
         );
         for lang in [Lang::De, Lang::En] {
             for n in ["Standard", "Color", "Monochrome", "Something new"] {

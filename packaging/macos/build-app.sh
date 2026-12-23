@@ -53,25 +53,40 @@ done
 sign "$APP"
 codesign --verify --strict --deep "$APP"
 
+# Nothing of the build machine inside (home folder, user name).
+if grep -l -a "$HOME" "$APP/Contents/MacOS/"*; then echo "build paths left in the programs" >&2; exit 1; fi
+
+notarize() {
+  xcrun notarytool submit "$1" --key "$NOTARY_KEY_FILE" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait
+}
+# The app first, notarized and its ticket stapled, so the copy in the DMG carries it (a first start without
+# network, also from Homebrew, needs no online check); then the DMG around it.
+if [ -n "${NOTARY_KEY_ID:-}" ]; then
+  ZIP=$OUT/Lapsewerk-$VERSION-notarize.zip
+  rm -f "$ZIP"
+  ditto -c -k --keepParent "$APP" "$ZIP"
+  notarize "$ZIP"
+  rm -f "$ZIP"
+  xcrun stapler staple "$APP"
+  xcrun stapler validate "$APP"
+  spctl --assess --type execute -v "$APP"
+fi
+
 DMG=$OUT/Lapsewerk-$VERSION.dmg
 STAGE=$OUT/dmg
 rm -rf "${STAGE:?}" "$DMG"
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
-ln -s /Applications "$STAGE/Programme"
+# Named as the folder is (macOS shows it in the user's language).
+ln -s /Applications "$STAGE/Applications"
 hdiutil create -quiet -volname "Lapsewerk $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO "$DMG"
 rm -rf "${STAGE:?}"
 [ "$SIGN_ID" = "-" ] || codesign --force --timestamp --sign "$SIGN_ID" "$DMG"
 
-# Nothing of the build machine inside (home folder, user name).
-if grep -l -a "$HOME" "$APP/Contents/MacOS/"*; then echo "build paths left in the programs" >&2; exit 1; fi
-
 if [ -n "${NOTARY_KEY_ID:-}" ]; then
-  xcrun notarytool submit "$DMG" --key "$NOTARY_KEY_FILE" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait
+  notarize "$DMG"
   xcrun stapler staple "$DMG"
-  xcrun stapler staple "$APP"
   spctl --assess --type open --context context:primary-signature -v "$DMG"
-  spctl --assess --type execute -v "$APP"
 fi
 # Named without its folder, so `shasum -c` works beside the download.
 (cd "$(dirname "$DMG")" && shasum -a 256 "$(basename "$DMG")") | tee "$DMG.sha256"

@@ -99,7 +99,7 @@ usage:
                     photos with their camera JPEG, at least 5 of a model, the more varied the better;
                     written where LightCraft and Lapsewerk read it)
   lapsewerk verify  <frames folder>   (every frame against its SHA256SUMS.txt; exit 1 when one differs)
-  lapsewerk --camera-profiles <folder>   (the DCP camera profiles installed for the folder's camera)
+  lapsewerk --camera-profiles <folder>   (the camera profiles installed for the folder's camera)
   lapsewerk render  <folder> --from-project [OPTIONS]   (exactly as set in the app; options given win)
   lapsewerk render  <folder> --out FILE.mov [--size WxH] [--position X,Y] [--move-from X,Y,ZOOM] [--move-to X,Y,ZOOM] [--fps 25] [--codec prores422hq|prores422|prores4444|hevc]
                     [--bitrate BPS] [--transfer srgb|rec709] [--hdr pq|hlg] [--hdr-peak EV] [--deflicker N] [--passes 1|2] [--verify] [--regional 6x4] [--denoise R] [--blend N] [--tween N] [--stabilize] [--dust] [--light-pollution F] [--reduce-stars F] [--star-trails N] [--sky X,Y,W,H] [--replace-outliers] [--fill-gaps] [--keep-light F] [--auto-brightness] [--base-look] [--render-jobs N] [--overwrite] [--sequence] [--frames tiff|dpx|exr] [--name NAME] [--timecode HH:MM:SS:FF] [--movie] [--resume] [--fit-orientation] [--sharpen F] [--subpixel] [--replace-frames N,N] [OPTIONS]
@@ -118,11 +118,14 @@ options:
   --lens-vignette      with a lens profile from the lens database: even the corners' vignetting too
                        (by default only the distortion is corrected)
   --camera-profile P   develop every frame with a DCP camera profile instead of the camera look (the
-                       default): a profile's name as --camera-profiles lists it (case doesn't matter),
-                       or the path of a .dcp file; it changes the colours of all frames;
+                       default), or with a profile of the raw software written as XMP that builds on
+                       one (its colour look …): a profile's name as --camera-profiles lists it (case
+                       doesn't matter), or the path of a .dcp or profile .xmp file; it changes the
+                       colours of all frames;
                        camera-look: the camera look (also over a project's profile, --from-project)
-  --camera-profiles    list the DCP camera profiles installed for the series' camera (by raw software
-                       on this computer) and end, nothing rendered: lapsewerk --camera-profiles FOLDER
+  --camera-profiles    list the camera profiles installed for the series' camera (DCP, and XMP ones
+                       building on them, by raw software on this computer) and end, nothing rendered:
+                       lapsewerk --camera-profiles FOLDER
   --reference X,Y,W,H  measure brightness for deflicker only in this part of the frame, as fractions
                        of the developed frame from the left and top: 0,0,1,0.4 is the upper 40 %
                        (the sky, without people, traffic or water moving below it)
@@ -487,11 +490,30 @@ fn from_project(args: Vec<String>) -> Result<Vec<String>, String> {
                  (lapsewerk.json app.render; the app writes both alike when it saves)"
             );
         }
+        // The saved command names one, the settings say the camera look (their profile empty): the same,
+        // said too (a project from before the settings kept the profile has no such entry: nothing to say).
+        let settings_say_camera_look = in_settings.is_none()
+            && project
+                .app
+                .as_ref()
+                .and_then(|a| a.get("finish"))
+                .and_then(|f| f.get("cameraProfile"))
+                .is_some();
+        if let Some(c) = &in_command
+            && settings_say_camera_look
+        {
+            eprintln!(
+                "lapsewerk: the project's saved command names the camera profile {c}, its settings the camera look: the command's is used \
+                 (lapsewerk.json app.render; the app writes both alike when it saves)"
+            );
+        }
         // Only the settings name one (a project saved before the command carried it, or edited by
         // hand): the app renders with it, so the command line does too, and says so.
+        // A profile named, not a path (a project written by hand or a script): resolved as
+        // `--camera-profile NAME` on the command line is.
         if in_command.is_none()
             && let Some(s) = &in_settings
-            && Path::new(s).is_file()
+            && (Path::new(s).is_file() || !names_a_file(s))
         {
             eprintln!(
                 "lapsewerk: the project's camera profile {s} is taken from its settings \
@@ -500,7 +522,10 @@ fn from_project(args: Vec<String>) -> Result<Vec<String>, String> {
             kept.push("--camera-profile".to_owned());
             kept.push(s.clone());
         }
-        if let Some(p) = in_command.or(in_settings).filter(|p| !Path::new(p).is_file()) {
+        if let Some(p) = in_command
+            .or(in_settings)
+            .filter(|p| names_a_file(p) && !Path::new(p).is_file())
+        {
             return Err(project_profile_missing(&p, &folder));
         }
     }
@@ -1233,6 +1258,16 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
     })
 }
 
+/// Whether `--camera-profile`'s `given` value names a file (a path, or a `.dcp`/`.xmp` file
+/// name), not a profile by its name ("Adobe Color") or the camera look.
+fn names_a_file(given: &str) -> bool {
+    given.contains(std::path::MAIN_SEPARATOR)
+        || given.contains('/')
+        || Path::new(given)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("dcp") || e.eq_ignore_ascii_case("xmp"))
+}
+
 /// The message when the camera profile a project was set up with is no longer there.
 fn project_profile_missing(path: &str, folder: &str) -> String {
     format!(
@@ -1262,13 +1297,7 @@ fn camera_profile_chosen(mut args: Args) -> Result<Option<Args>, String> {
     let as_file = Path::new(&given);
     let path = if !args.list_camera_profiles && as_file.is_file() {
         std::path::absolute(as_file).unwrap_or_else(|_| as_file.to_path_buf())
-    } else if !args.list_camera_profiles
-        && (given.contains(std::path::MAIN_SEPARATOR)
-            || given.contains('/')
-            || Path::new(&given)
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("dcp")))
-    {
+    } else if !args.list_camera_profiles && names_a_file(&given) {
         return Err(format!("--camera-profile {given}: no such file"));
     } else {
         // The series' camera, from its first photo kept.
@@ -1284,7 +1313,7 @@ fn camera_profile_chosen(mut args: Args) -> Result<Option<Args>, String> {
         if args.list_camera_profiles {
             if found.is_empty() {
                 println!(
-                    "camera profiles: none installed for the {} (a .dcp file can be given with --camera-profile PATH)",
+                    "camera profiles: none installed for the {} (a .dcp or profile .xmp file can be given with --camera-profile PATH)",
                     if camera.is_empty() {
                         "unnamed camera"
                     } else {
@@ -1315,7 +1344,7 @@ fn camera_profile_chosen(mut args: Args) -> Result<Option<Args>, String> {
             Some(p) => p.path.clone(),
             None if found.is_empty() => {
                 return Err(format!(
-                    "--camera-profile {given}: no camera profiles are installed for the {camera}; give a .dcp file's path"
+                    "--camera-profile {given}: no camera profiles are installed for the {camera}; give a .dcp or profile .xmp file's path"
                 ));
             }
             None => {
@@ -1330,6 +1359,8 @@ fn camera_profile_chosen(mut args: Args) -> Result<Option<Args>, String> {
             }
         }
     };
+    // An empty or damaged profile said now, before the photos are opened.
+    lapsewerk_develop::camera_profile::check(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     if let Some(r) = args.render.as_mut() {
         r.camera_profile = Some(path.clone());
     }
@@ -1857,7 +1888,8 @@ fn run(args: &Args) -> Result<(), String> {
                         " (installed: --camera-profile \"{name}\" develops with it, as the keyframes were seen)"
                     )
                 } else {
-                    " (not installed here as a .dcp file: --camera-profiles lists those that are)".to_owned()
+                    " (not installed here as a profile file: --camera-profiles lists those that are)"
+                        .to_owned()
                 }
             );
         }
@@ -2514,6 +2546,19 @@ mod tests {
         assert!(given.is_ok_and(
             |a| !a.iter().any(|s| s.contains("nonexistent")) && a.iter().any(|s| s == "camera-look")
         ));
+        // a profile by its name, not a path: passed on to be resolved as on the command line
+        let _ = std::fs::write(
+            dir.join("lapsewerk.json"),
+            r#"{"lapsewerk":1,"frames":[{"file":"a.ARW"}],"app":{"render":["--out","x.mov","--camera-profile","Adobe Color"]}}"#,
+        );
+        let named = from_project(args(&[]));
+        assert!(named.is_ok_and(|a| a.windows(2).any(|w| w == ["--camera-profile", "Adobe Color"])));
+        let _ = std::fs::write(
+            dir.join("lapsewerk.json"),
+            r#"{"lapsewerk":1,"frames":[{"file":"a.ARW"}],"app":{"render":["--out","x.mov"],"finish":{"cameraProfile":"Adobe Color"}}}"#,
+        );
+        let named = from_project(args(&[]));
+        assert!(named.is_ok_and(|a| a.windows(2).any(|w| w == ["--camera-profile", "Adobe Color"])));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

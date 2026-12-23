@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/core", "crates/develop", "crates/video", "crates/studio", "apps/lapsewerk-cli", "apps/lapsewerk-app"]
 
 [workspace.package]
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-or-later"
@@ -11,19 +11,19 @@ publish = false
 
 [workspace.dependencies]
 # LightCraft with the Lapsewerk patches, pinned; update deliberately (docs/lightcraft.md).
-lightcraft-engine = { git = "https://github.com/t-kramarczyk/lightcraft-lapsewerk", rev = "b851bad5561745a940e02a83f1baf4bea23e9588", default-features = false }
-lightcraft-raw = { git = "https://github.com/t-kramarczyk/lightcraft-lapsewerk", rev = "b851bad5561745a940e02a83f1baf4bea23e9588" }
-lightcraft-meta = { git = "https://github.com/t-kramarczyk/lightcraft-lapsewerk", rev = "b851bad5561745a940e02a83f1baf4bea23e9588" }
-lightcraft-geom = { git = "https://github.com/t-kramarczyk/lightcraft-lapsewerk", rev = "b851bad5561745a940e02a83f1baf4bea23e9588" }
-lightcraft-codecs = { git = "https://github.com/t-kramarczyk/lightcraft-lapsewerk", rev = "b851bad5561745a940e02a83f1baf4bea23e9588" }
-lightcraft-raster = { git = "https://github.com/t-kramarczyk/lightcraft-lapsewerk", rev = "b851bad5561745a940e02a83f1baf4bea23e9588" }
-lightcraft-color = { git = "https://github.com/t-kramarczyk/lightcraft-lapsewerk", rev = "b851bad5561745a940e02a83f1baf4bea23e9588" }
+lightcraft-engine = { git = "https://github.com/t-kramarczyk/lightcraft-lapsewerk", rev = "96c50afee12caa77f5fdf99f5508e470f7fa365f", default-features = false }
+lightcraft-raw = { git = "https://github.com/t-kramarczyk/lightcraft-lapsewerk", rev = "96c50afee12caa77f5fdf99f5508e470f7fa365f" }
+lightcraft-meta = { git = "https://github.com/t-kramarczyk/lightcraft-lapsewerk", rev = "96c50afee12caa77f5fdf99f5508e470f7fa365f" }
+lightcraft-geom = { git = "https://github.com/t-kramarczyk/lightcraft-lapsewerk", rev = "96c50afee12caa77f5fdf99f5508e470f7fa365f" }
+lightcraft-codecs = { git = "https://github.com/t-kramarczyk/lightcraft-lapsewerk", rev = "96c50afee12caa77f5fdf99f5508e470f7fa365f" }
+lightcraft-raster = { git = "https://github.com/t-kramarczyk/lightcraft-lapsewerk", rev = "96c50afee12caa77f5fdf99f5508e470f7fa365f" }
+lightcraft-color = { git = "https://github.com/t-kramarczyk/lightcraft-lapsewerk", rev = "96c50afee12caa77f5fdf99f5508e470f7fa365f" }
 serde_json = "1"
 # The desktop app: egui like LightCraft, on LightCraft's reviewed egui fork (patch below) so its
 # CPU renderer (`lightcraft_ui_egui::softpaint`, headless screenshots) draws the same types.
 egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
 eframe = { version = "0.37", default-features = false }
-lightcraft-ui-egui = { git = "https://github.com/t-kramarczyk/lightcraft-lapsewerk", rev = "b851bad5561745a940e02a83f1baf4bea23e9588" }
+lightcraft-ui-egui = { git = "https://github.com/t-kramarczyk/lightcraft-lapsewerk", rev = "96c50afee12caa77f5fdf99f5508e470f7fa365f" }
 rfd = "0.17"
 
 [workspace.lints.rust]

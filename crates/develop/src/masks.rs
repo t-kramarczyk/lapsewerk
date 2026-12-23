@@ -481,9 +481,163 @@ fn lightcraft_geom_point(x: f64, y: f64) -> lightcraft_geom::Point {
     lightcraft_geom::Point { x, y }
 }
 
+/// A local correction (mask) another raw editor wrote in a sidecar, and what became of it here
+/// ([`foreign`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Foreign {
+    /// Its name there.
+    pub name: String,
+    /// The kinds of its parts that develop here ("sky", "radial" …); empty: none, it is left out.
+    pub kinds: Vec<String>,
+    /// What of it is not carried over (kinds of part, local sliders), as LightCraft names them.
+    pub left_out: Vec<String>,
+    /// The names of its parts there (`crs:MaskName`, "Berge" …), those it gives.
+    pub parts: Vec<String>,
+    /// Whether it changes the exposure alone (no other local slider).
+    pub exposure_only: bool,
+}
+
+/// The local corrections in the sidecar `xmp` another raw editor wrote that change something (active, with a
+/// slider off its neutral value), each read as the keyframe reads it: which of its parts develop and what is
+/// left out. The neutral ones some tools write (all sliders at zero) are passed over.
+#[must_use]
+pub fn foreign(xmp: &str) -> Vec<Foreign> {
+    use lightcraft_engine::crs_masks;
+    let Ok(d) = lightcraft_meta::parse_xmp(xmp) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for container in crs_masks::CONTAINERS {
+        let Some(list) = d.values.get(container) else {
+            continue;
+        };
+        for c in list.items() {
+            if !changes_something(c) {
+                continue;
+            }
+            let changed = changed_sliders(c);
+            let parts: Vec<String> = c
+                .field("crs:CorrectionMasks")
+                .map(lightcraft_meta::XmpValue::items)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|p| p.field("crs:MaskName").and_then(lightcraft_meta::XmpValue::text))
+                .filter(|n| !n.trim().is_empty())
+                .map(str::to_owned)
+                .collect();
+            let one: crs_masks::Values = std::iter::once((
+                container.to_owned(),
+                lightcraft_meta::XmpValue::Array(vec![c.clone()]),
+            ))
+            .collect();
+            let (masks, left_out) = crs_masks::masks(&one, crs_masks::DEFAULT_ASPECT);
+            let mut kinds: Vec<String> = masks
+                .iter()
+                .filter_map(|m| m.get("components").and_then(serde_json::Value::as_array))
+                .flatten()
+                .filter_map(|p| p.pointer("/shape/kind").and_then(serde_json::Value::as_str))
+                .map(str::to_owned)
+                .collect();
+            kinds.dedup();
+            let name = c
+                .field("crs:CorrectionName")
+                .and_then(lightcraft_meta::XmpValue::text)
+                .filter(|n| !n.is_empty())
+                .map_or_else(|| format!("Mask {}", out.len() + 1), str::to_owned);
+            out.push(Foreign {
+                name,
+                kinds,
+                left_out,
+                parts,
+                exposure_only: changed == ["Exposure2012"],
+            });
+        }
+    }
+    out
+}
+
+/// Whether a correction as another raw editor wrote it changes the picture: active, with an amount, and a local
+/// slider off its neutral value (or point colours in a used slot).
+fn changes_something(c: &lightcraft_meta::XmpValue) -> bool {
+    let text = |k: &str| c.field(k).and_then(lightcraft_meta::XmpValue::text);
+    if text("crs:CorrectionActive").is_some_and(|v| v.eq_ignore_ascii_case("false") || v == "0")
+        || text("crs:CorrectionAmount").and_then(|v| v.parse::<f64>().ok()) == Some(0.0)
+    {
+        return false;
+    }
+    !changed_sliders(c).is_empty()
+}
+
+/// The local sliders of a correction as another raw editor wrote it that are off their neutral value
+/// (`crs:Local…` without the prefix; point colours in a used slot count).
+fn changed_sliders(c: &lightcraft_meta::XmpValue) -> Vec<&str> {
+    let lightcraft_meta::XmpValue::Struct(fields) = c else {
+        return Vec::new();
+    };
+    fields
+        .iter()
+        .filter_map(|(k, v)| Some((k.strip_prefix("crs:Local")?, v)))
+        .filter(|(field, v)| match *field {
+            // a hue alone colours nothing; 100 is "unchanged" for the curve's saturation
+            "ToningHue" => false,
+            "CurveRefineSaturation" => v
+                .text()
+                .and_then(|t| t.parse::<f64>().ok())
+                .is_some_and(|x| x != 100.0),
+            "PointColors" => v
+                .items()
+                .iter()
+                .filter_map(lightcraft_meta::XmpValue::text)
+                .any(|slot| {
+                    slot.split(',')
+                        .any(|n| n.trim().parse::<f64>().is_ok_and(|x| x != -1.0))
+                }),
+            _ => v
+                .text()
+                .and_then(|t| t.parse::<f64>().ok())
+                .is_some_and(|x| x != 0.0),
+        })
+        .map(|(field, _)| field)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreign_masks_say_what_develops_and_what_is_left_out() {
+        let correction = |name: &str, sliders: &str, part: &str| {
+            format!(
+                r#"<rdf:li><rdf:Description crs:What="Correction" crs:CorrectionAmount="1" crs:CorrectionActive="true" crs:CorrectionName="{name}" {sliders}><crs:CorrectionMasks><rdf:Seq>{part}</rdf:Seq></crs:CorrectionMasks></rdf:Description></rdf:li>"#
+            )
+        };
+        let landscape = |category: &str| {
+            format!(
+                r#"<rdf:li crs:What="Mask/Image" crs:MaskSubType="0" crs:MaskSubCategoryID="{category}" crs:MaskBlendMode="0"/>"#
+            )
+        };
+        let gradient = r#"<rdf:li crs:What="Mask/Gradient" crs:MaskBlendMode="0" crs:FullX="0.5" crs:FullY="0" crs:ZeroX="0.5" crs:ZeroY="0.5"/>"#;
+        let xmp = format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="0.2"><crs:MaskGroupBasedCorrections><rdf:Seq>{}{}{}</rdf:Seq></crs:MaskGroupBasedCorrections></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+            correction("Sky", r#"crs:LocalSaturation="-0.1""#, &landscape("50006")),
+            correction("Hills", r#"crs:LocalTemperature="0.15""#, &landscape("50002")),
+            // neutral, as some time-lapse tools write them: passed over
+            correction(
+                "Neutral",
+                r#"crs:LocalExposure2012="0" crs:LocalToningHue="230" crs:LocalCurveRefineSaturation="100""#,
+                gradient
+            ),
+        );
+        let got = foreign(&xmp);
+        assert_eq!(
+            got.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            ["Sky", "Hills"]
+        );
+        assert!(got[0].kinds.contains(&"sky".to_owned()), "{got:?}");
+        assert!(got[1].kinds.is_empty() && !got[1].left_out.is_empty(), "{got:?}");
+        assert!(!got[0].exposure_only && !got[1].exposure_only, "{got:?}");
+    }
 
     #[test]
     fn values_round_trip_and_hostile_ids_are_refused() {

@@ -560,6 +560,9 @@ pub struct ProjectState {
     pub night: bool,
     /// A night throughout by its exposures (a starry sky, a city at night).
     pub night_through: bool,
+    /// A night throughout under a dark sky (stars, moonlight; not dusk or a blue hour): where the
+    /// camera look is recommended over a colour profile.
+    pub night_sky: bool,
     /// Stretches of frames of the last export whose colours reached their limit (said on its card).
     pub colour_clip: Option<Vec<ClipStretch>>,
     /// The frames that export wrote (to say "throughout" when a stretch is all of them).
@@ -2376,6 +2379,7 @@ impl App {
             colour_clip_of: None,
             night: false,
             night_through: false,
+            night_sky: false,
             verified: None,
             verified_dir: None,
             proof: None,
@@ -3688,6 +3692,10 @@ impl App {
                         .is_some_and(|s| lapsewerk_studio::night_series(&lock(s)));
                 p.night = a.day_to_night() || night_through;
                 p.night_through = night_through;
+                p.night_sky = night_through
+                    && p.seq
+                        .as_ref()
+                        .is_some_and(|s| lapsewerk_studio::night_sky_series(&lock(s)));
                 if untouched && night_through {
                     p.finish.sharpen = false;
                     save = true;

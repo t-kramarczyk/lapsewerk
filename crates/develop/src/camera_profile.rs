@@ -1,6 +1,12 @@
 //! DNG camera profiles (`.dcp`) installed on this computer by raw software: an alternative to the
 //! camera look ([`crate::Sequence::use_one_look`]) for developing a series. Nothing is installed or
 //! copied: the files are read where that software keeps them, when a series is opened.
+//!
+//! Besides them, the raw software's own profiles written as XMP that build on one of the camera's
+//! DCP profiles (its colour look, landscape, vivid …): the DCP they name, with their
+//! hue/saturation/value table after the DCP's own look table and their settings (sometimes clarity
+//! or black and white; not their point curve, see [`based_look`]) applied to every frame's render
+//! ([`ProfileLook`]).
 
 use std::path::{Path, PathBuf};
 
@@ -25,6 +31,32 @@ const USER_DIR: Option<(&str, &str)> = Some((
 const USER_DIR: Option<(&str, &str)> = Some(("APPDATA", "Adobe\\CameraRaw\\CameraProfiles"));
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 const USER_DIR: Option<(&str, &str)> = None;
+
+/// The folder where raw software installs its own profiles written as XMP that build on a camera's
+/// DCP profile, for every user.
+#[cfg(target_os = "macos")]
+const SYSTEM_LOOK_DIR: Option<&str> =
+    Some("/Library/Application Support/Adobe/CameraRaw/Settings/Adobe/Profiles/Adobe Raw");
+#[cfg(target_os = "windows")]
+const SYSTEM_LOOK_DIR: Option<&str> =
+    Some("C:\\ProgramData\\Adobe\\CameraRaw\\Settings\\Adobe\\Profiles\\Adobe Raw");
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const SYSTEM_LOOK_DIR: Option<&str> = None;
+
+/// The user's own profiles and presets written as XMP (only those building on a DCP profile are taken).
+#[cfg(target_os = "macos")]
+const USER_LOOK_DIR: Option<(&str, &str)> =
+    Some(("HOME", "Library/Application Support/Adobe/CameraRaw/Settings"));
+#[cfg(target_os = "windows")]
+const USER_LOOK_DIR: Option<(&str, &str)> = Some(("APPDATA", "Adobe\\CameraRaw\\Settings"));
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const USER_LOOK_DIR: Option<(&str, &str)> = None;
+
+/// Most bytes of a profile file written as XMP that is read (its table makes it about 100 KB).
+const MAX_XMP_BYTES: u64 = 8 << 20;
+
+/// Most XMP files looked at in one folder (with its subfolders).
+const MAX_XMP_FILES: usize = 5000;
 
 /// A folder with more profiles than this (the system's: thousands, for every camera) is searched by
 /// file name first: only files whose path below it names the camera's model are read. A smaller one
@@ -54,8 +86,37 @@ pub struct CameraProfile {
     /// A fingerprint of the file's content (never 0).
     pub fingerprint: u64,
     /// Whether it has a tone curve of its own (else LightCraft's default curve, shifted by the camera's
-    /// measured exposure offset, develops it).
+    /// measured exposure offset, develops it). For a profile written as XMP: its DCP's.
     pub own_tone: bool,
+    /// For a profile written as XMP: the DCP profile it builds on (its name and file). `None`: a DCP.
+    pub base: Option<(String, PathBuf)>,
+}
+
+/// What a profile written as XMP adds to the DCP it builds on, besides its table: its settings but its
+/// point curve, applied to every frame's render ([`Self::apply_to`]).
+#[derive(Clone, Debug)]
+pub struct ProfileLook {
+    look: lightcraft_engine::pipeline::profiles::Look,
+}
+
+impl ProfileLook {
+    /// `settings` with the look applied, as the raw software applies a profile's own settings: its sliders
+    /// added to the frame's (LightCraft's rule for a profile's look), black and white. The profile's Amount
+    /// is the frame's (`profile.amount`) when the profile has one.
+    pub fn apply_to(&self, settings: &mut lightcraft_engine::develop::DevelopSettings) {
+        let k = if self.look.supports_amount() {
+            (settings.profile.amount / 100.0).clamp(0.0, 2.0)
+        } else {
+            1.0
+        };
+        let _ = self.look.apply_to(settings, k);
+    }
+
+    /// Whether the profile makes the picture black and white.
+    #[must_use]
+    pub fn black_and_white(&self) -> bool {
+        self.look.at_full().treatment == lightcraft_engine::develop::Treatment::Bw
+    }
 }
 
 impl CameraProfile {
@@ -65,7 +126,14 @@ impl CameraProfile {
     /// When the file cannot be read or is no camera profile.
     pub fn read(path: &Path) -> Result<(Self, LoadedCameraProfile), String> {
         let bytes = lightcraft_raw::dcp::read_dcp(path).map_err(|e| e.to_string())?;
-        let loaded = LoadedCameraProfile::parse(&bytes).map_err(|e| e.to_string())?;
+        // Said as for a profile written as XMP that is empty or damaged.
+        let loaded = LoadedCameraProfile::parse(&bytes).map_err(|e| {
+            if bytes.is_empty() {
+                DAMAGED.to_owned()
+            } else {
+                format!("is empty or damaged: {e}")
+            }
+        })?;
         let p = &loaded.profile;
         let info = Self {
             name: name_of(&p.name, path),
@@ -73,8 +141,34 @@ impl CameraProfile {
             path: path.to_path_buf(),
             fingerprint: loaded.fingerprint,
             own_tone: p.color.profile.tone_curve.is_some(),
+            base: None,
         };
         Ok((info, loaded))
+    }
+
+    /// Reads the profile at `path` for the camera `make` `model`: a `.dcp` file ([`Self::read`]), or a
+    /// profile written as XMP that builds on one of the camera's DCP profiles ([`profile_dirs`]): that
+    /// DCP with the file's table after its own look table, and the file's settings ([`ProfileLook`]).
+    ///
+    /// # Errors
+    /// When the file cannot be read, is no such profile, or the DCP it builds on is not installed for
+    /// the camera.
+    pub fn read_for(
+        path: &Path,
+        make: &str,
+        model: &str,
+    ) -> Result<(Self, LoadedCameraProfile, Option<ProfileLook>), String> {
+        read_for_in(path, &profile_dirs(), make, model)
+    }
+
+    /// What it is, in words for the command line and delivery notes: `DCP camera profile <name>`, or
+    /// `profile <name> on the DCP camera profile <base>` for one written as XMP.
+    #[must_use]
+    pub fn words(&self) -> String {
+        match &self.base {
+            None => format!("DCP camera profile {}", self.name),
+            Some((base, _)) => format!("profile {} on the DCP camera profile {base}", self.name),
+        }
     }
 
     /// The fingerprint as text (for cache keys and settings files).
@@ -93,7 +187,217 @@ impl CameraProfile {
 /// The fingerprint of the camera profile at `path` ([`CameraProfile::print`]); `None` when it can't be read.
 #[must_use]
 pub fn print_of(path: &Path) -> Option<String> {
+    if is_xmp(path) {
+        // (its content only: the DCP it builds on depends on the camera)
+        let bytes = std::fs::read(path).ok()?;
+        return Some(format!("{:016x}", fnv(0, &bytes) | 1));
+    }
     CameraProfile::read(path).ok().map(|(p, _)| p.print())
+}
+
+/// What an empty or damaged profile file is said to be, a `.dcp` and one written as XMP alike.
+const DAMAGED: &str = "is empty or damaged: no profile in it";
+
+/// Checks the profile file at `path` (a `.dcp` or one written as XMP) before the photos are
+/// opened: readable, and a profile. Whether the DCP a profile written as XMP builds on is installed
+/// for the camera is checked when it is used ([`CameraProfile::read_for`]).
+///
+/// # Errors
+/// When the file cannot be read or is no camera profile (empty or damaged, a preset …).
+pub fn check(path: &Path) -> Result<(), String> {
+    if is_xmp(path) {
+        based_look(path).map(drop)
+    } else {
+        CameraProfile::read(path).map(drop)
+    }
+}
+
+/// Whether `path` names an XMP file (by its extension).
+fn is_xmp(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xmp"))
+}
+
+/// FNV-1a of `bytes`, continuing from `seed` (0: from the start).
+fn fnv(seed: u64, bytes: &[u8]) -> u64 {
+    let mut h = if seed == 0 { 0xcbf2_9ce4_8422_2325 } else { seed };
+    for b in bytes {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// A profile written as XMP that builds on a DCP profile, read ([`based_look`]).
+struct Based {
+    name: String,
+    base: String,
+    table: lightcraft_raw::profile::HsvTable,
+    look: lightcraft_engine::pipeline::profiles::Look,
+    /// The camera it is restricted to (empty: any).
+    camera: String,
+    bytes: Vec<u8>,
+}
+
+/// The profile written as XMP at `path` when it builds on a DCP profile (`crs:CameraProfile`) with a
+/// hue/saturation/value table of its own and no colour table; else why not.
+fn based_look(path: &Path) -> Result<Based, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() > MAX_XMP_BYTES {
+        return Err("is no profile file".into());
+    }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    // Empty, or no settings in it at all (cut off, overwritten): not a preset either.
+    if !String::from_utf8_lossy(&bytes).contains("crs:") {
+        return Err(DAMAGED.into());
+    }
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let b = lightcraft_engine::look_profiles::read_based_xmp(&name, &bytes)?
+        .ok_or("is a preset, not a profile")?;
+    let base = b.base_profile.ok_or("builds on no camera profile")?;
+    let table = b
+        .look_table
+        .ok_or("has no table of its own")?
+        .map_err(|e| format!("its table can't be read: {e}"))?;
+    if b.look.info.color_table != lightcraft_engine::cmd::lut_profiles::ColorTable::None {
+        return Err("has a colour table, which a camera profile can't carry".into());
+    }
+    let mut settings = lightcraft_engine::develop::DevelopSettings::default()
+        .merged(&b.look.info.settings)
+        .map_err(|e| e.to_string())?;
+    // Its point curves are left out: applied as LightCraft applies a point curve, the colour look's
+    // took a series edited with it further from the raw software's renders of the same keyframes
+    // (mean ΔE 8.2 → 8.9, 0.7 L* darker, more colour clipped), while its table alone came a little
+    // closer. Its sliders (clarity, highlights …) and black and white stay.
+    settings.curve = lightcraft_engine::develop::DevelopSettings::default().curve;
+    let look = lightcraft_engine::pipeline::profiles::Look::new(&settings, b.look.info.supports_amount);
+    Ok(Based {
+        name: b.look.name,
+        base,
+        table,
+        look,
+        camera: b.look.info.camera_model,
+        bytes,
+    })
+}
+
+/// [`CameraProfile::read_for`] with the DCP profiles searched in `dirs`.
+fn read_for_in(
+    path: &Path,
+    dirs: &[PathBuf],
+    make: &str,
+    model: &str,
+) -> Result<(CameraProfile, LoadedCameraProfile, Option<ProfileLook>), String> {
+    if !is_xmp(path) {
+        return CameraProfile::read(path).map(|(p, l)| (p, l, None));
+    }
+    let b = based_look(path)?;
+    let found = find_in(dirs, make, model);
+    let base = named(&found, &b.base).ok_or_else(|| {
+        format!(
+            "builds on the camera profile “{}”, which is not installed for the {}",
+            b.base,
+            camera_words(make, model)
+        )
+    })?;
+    let (base_info, base_loaded) = CameraProfile::read(&base.path)?;
+    let mut dcp = (*base_loaded.profile).clone();
+    // The file's table changes the DCP's rendering, its own look table included (the same file serves
+    // every camera): the DCP's table and then the file's, as one.
+    dcp.color.profile.look_table = Some(match dcp.color.profile.look_table.take() {
+        Some(own) => lightcraft_engine::pipeline::color_table::look_table::stacked(&own, &b.table),
+        None => b.table,
+    });
+    let info = CameraProfile {
+        name: b.name,
+        camera_model: base_info.camera_model.clone(),
+        path: path.to_path_buf(),
+        fingerprint: fnv(base_loaded.fingerprint, &b.bytes) | 1,
+        own_tone: base_info.own_tone,
+        base: Some((base_info.name.clone(), base_info.path.clone())),
+    };
+    let loaded = LoadedCameraProfile {
+        profile: std::sync::Arc::new(dcp),
+        fingerprint: info.fingerprint,
+    };
+    let look = (!b.look.is_empty()).then_some(ProfileLook { look: b.look });
+    Ok((info, loaded, look))
+}
+
+/// The folders searched for profiles written as XMP that are there: the user's own first, then the system's.
+#[must_use]
+pub fn look_dirs() -> Vec<PathBuf> {
+    let user = USER_LOOK_DIR
+        .and_then(|(var, below)| std::env::var_os(var).map(|home| PathBuf::from(home).join(below)));
+    user.into_iter()
+        .chain(SYSTEM_LOOK_DIR.map(PathBuf::from))
+        .filter(|d| d.is_dir())
+        .collect()
+}
+
+/// The XMP files in `dir` and its subfolders (at most [`MAX_XMP_FILES`]), sorted.
+fn xmp_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => todo.push(p),
+                Ok(t) if t.is_file() && is_xmp(&p) => out.push(p),
+                _ => {}
+            }
+            if out.len() >= MAX_XMP_FILES {
+                break;
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The profiles written as XMP in `dirs` that build on one of `dcps` (the camera's DCP profiles, by
+/// name) and are not restricted to another camera; named as they name themselves. A file that names
+/// a DCP profile's name, or one already found, is passed over.
+fn looks_in(dirs: &[PathBuf], dcps: &[FoundProfile], make: &str, model: &str) -> Vec<FoundProfile> {
+    let mut out: Vec<FoundProfile> = Vec::new();
+    for f in dirs.iter().flat_map(|d| xmp_files(d)) {
+        // (a quick look at the text first: most XMP files there are presets)
+        let Ok(head) = std::fs::metadata(&f).map(|m| m.len()) else {
+            continue;
+        };
+        if head > MAX_XMP_BYTES
+            || !std::fs::read(&f).is_ok_and(|b| {
+                let t = String::from_utf8_lossy(&b);
+                t.contains("crs:LookTable") && t.contains("crs:CameraProfile")
+            })
+        {
+            continue;
+        }
+        let Ok(b) = based_look(&f) else {
+            continue;
+        };
+        if !b.camera.trim().is_empty() && !fits(&b.camera, make, model) {
+            continue;
+        }
+        let Some(base) = named(dcps, &b.base) else {
+            continue;
+        };
+        if named(dcps, &b.name).is_some() || named(&out, &b.name).is_some() {
+            continue;
+        }
+        out.push(FoundProfile {
+            name: b.name,
+            camera_model: base.camera_model.clone(),
+            path: f,
+            brightness_matched: base.brightness_matched,
+        });
+    }
+    out
 }
 
 /// The folders searched for camera profiles that are there: the user's own first, then the system's.
@@ -108,10 +412,20 @@ pub fn profile_dirs() -> Vec<PathBuf> {
 }
 
 /// The camera profiles installed on this computer for the camera `make` `model` ([`find_in`] of
-/// [`profile_dirs`]).
+/// [`profile_dirs`]), with the profiles written as XMP in [`look_dirs`] that build on one of them.
 #[must_use]
 pub fn find_for(make: &str, model: &str) -> Vec<FoundProfile> {
-    find_in(&profile_dirs(), make, model)
+    with_looks(find_in(&profile_dirs(), make, model), &look_dirs(), make, model)
+}
+
+/// `dcps` (the camera's DCP profiles) with the profiles written as XMP in `dirs` that build on them
+/// ([`looks_in`]), by name.
+fn with_looks(dcps: Vec<FoundProfile>, dirs: &[PathBuf], make: &str, model: &str) -> Vec<FoundProfile> {
+    let looks = looks_in(dirs, &dcps, make, model);
+    let mut all = dcps;
+    all.extend(looks);
+    all.sort_by_key(|p| p.name.to_lowercase());
+    all
 }
 
 /// The camera profiles in `dirs` (searched with their subfolders) made for the camera `make`
@@ -340,6 +654,16 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_profile_file_is_called_empty_not_a_preset() {
+        let dir = temp_dir("empty");
+        let empty = dir.join("empty.xmp");
+        std::fs::write(&empty, b"").unwrap();
+        let why = based_look(&empty).err().unwrap_or_default();
+        assert!(why.contains("empty") && !why.contains("preset"), "{why}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_profile_is_read_with_its_fingerprint() {
         let dir = temp_dir("read");
         let a = dir.join("a.dcp");
@@ -359,5 +683,103 @@ mod tests {
         );
         assert!(CameraProfile::read(&dir.join("missing.dcp")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A profile written as XMP of our own numbers: builds on `base`, with a table and a point curve.
+    fn look_xmp(name: &str, base: &str, kind: &str, camera: &str) -> String {
+        let table = lightcraft_engine::pipeline::color_table::look_table::encode::table(
+            [6, 4, 3],
+            |v, _, _| [3.0 * v as f32, 0.9, 1.0],
+            0,
+        );
+        format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+ <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   crs:PresetType="{kind}" crs:UUID="0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A" crs:SupportsAmount="False"
+   crs:CameraModelRestriction="{camera}" crs:CameraProfile="{base}"
+   crs:LookTable="0B0B" crs:Table_0B0B="{table}" crs:Clarity2012="+20" crs:HasSettings="True">
+  <crs:Name><rdf:Alt><rdf:li xml:lang="x-default">{name}</rdf:li></rdf:Alt></crs:Name>
+  <crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>64, 48</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012>
+ </rdf:Description></rdf:RDF></x:xmpmeta>"#
+        )
+    }
+
+    #[test]
+    fn a_profile_written_as_xmp_builds_on_the_cameras_dcp() {
+        let dcps = temp_dir("based-dcp");
+        let looks = temp_dir("based-xmp");
+        std::fs::write(dcps.join("base.dcp"), profile("Base Standard", "Testmaker TM-1")).unwrap();
+        std::fs::create_dir_all(looks.join("deep")).unwrap();
+        let mine = looks.join("deep/Mine.xmp");
+        std::fs::write(&mine, look_xmp("Mine", "Base Standard", "Look", "")).unwrap();
+        // on a profile not installed, a preset, for another camera, the name of a DCP: none of them
+        std::fs::write(looks.join("a.xmp"), look_xmp("Elsewhere", "Missing", "Look", "")).unwrap();
+        std::fs::write(
+            looks.join("b.xmp"),
+            look_xmp("Preset", "Base Standard", "Normal", ""),
+        )
+        .unwrap();
+        std::fs::write(
+            looks.join("c.xmp"),
+            look_xmp("Other", "Base Standard", "Look", "Testmaker TM-2"),
+        )
+        .unwrap();
+        std::fs::write(
+            looks.join("d.xmp"),
+            look_xmp("Base Standard", "Base Standard", "Look", ""),
+        )
+        .unwrap();
+        let dirs = [dcps.clone()];
+        let found = with_looks(
+            find_in(&dirs, "Testmaker", "TM-1"),
+            std::slice::from_ref(&looks),
+            "Testmaker",
+            "TM-1",
+        );
+        assert_eq!(
+            found.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["Base Standard", "Mine"]
+        );
+        assert_eq!(found[1].path, mine);
+
+        let (base, base_loaded) = CameraProfile::read(&dcps.join("base.dcp")).unwrap();
+        let (p, loaded, look) = read_for_in(&mine, &dirs, "Testmaker", "TM-1").unwrap();
+        assert_eq!(p.name, "Mine");
+        assert_eq!(p.base.as_ref().map(|(n, _)| n.as_str()), Some("Base Standard"));
+        assert!(p.words().contains("Mine") && p.words().contains("Base Standard"));
+        assert_ne!(p.fingerprint, base.fingerprint);
+        assert_eq!(loaded.fingerprint, p.fingerprint);
+        // the DCP's matrices, the file's table
+        assert_eq!(
+            loaded.profile.color.color_matrix,
+            base_loaded.profile.color.color_matrix
+        );
+        let t = loaded.profile.color.profile.look_table.as_ref().unwrap();
+        assert_eq!((t.hue_divisions, t.sat_divisions, t.val_divisions), (6, 4, 3));
+        // its sliders go into every frame, its point curve does not
+        let plain = lightcraft_engine::develop::DevelopSettings::default();
+        let mut s = plain.clone();
+        look.unwrap().apply_to(&mut s);
+        assert_ne!(s, plain);
+        assert_eq!(s.curve, plain.curve);
+        assert_ne!(print_of(&mine), None);
+        // the base not installed for this camera
+        assert!(read_for_in(&mine, &dirs, "Testmaker", "TM-3").is_err());
+        let _ = std::fs::remove_dir_all(&dcps);
+        let _ = std::fs::remove_dir_all(&looks);
+    }
+
+    /// The raw software's own profiles written as XMP, where it is installed: skipped elsewhere.
+    #[test]
+    fn installed_profiles_written_as_xmp_read_with_their_table() {
+        let found = find_for("SONY", "ZV-E10");
+        let Some(p) = found.iter().find(|p| is_xmp(&p.path)) else {
+            eprintln!("skipped: no profile written as XMP installed for the test camera");
+            return;
+        };
+        let (info, loaded, _) = CameraProfile::read_for(&p.path, "SONY", "ZV-E10").unwrap();
+        assert!(info.base.is_some());
+        let t = loaded.profile.color.profile.look_table.as_ref().unwrap();
+        assert!(t.hue_divisions > 1 && t.sat_divisions > 1 && t.val_divisions > 1);
     }
 }

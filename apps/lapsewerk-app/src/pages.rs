@@ -2231,6 +2231,7 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
     // The camera profiles installed for the series' camera, and the one chosen.
     let camera_profiles = p.camera_profiles.clone();
     let keyframe_profile = p.keyframe_profile.clone();
+    let night_sky = p.night_sky;
     let mut camera_profile_to: Option<Option<std::path::PathBuf>> = None;
     let column = 780.0f32.min(ui.available_width());
     let pad = ((ui.available_width() - column) / 2.0).max(0.0);
@@ -2300,39 +2301,102 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
                         )
                     };
                     if !camera_profiles.is_empty() || chosen.is_some() || keyframe_profile.is_some() {
-                        let shown = usable.as_ref().map_or_else(
-                            || t.camera_profile_default.to_owned(),
-                            |c| crate::text::camera_profile_name(lang, &name_of(c)),
-                        );
+                        // The profile the keyframes were edited with, when installed: recommended in the
+                        // list instead of the camera look, unless the series is a night under a dark sky.
+                        let keyframe_found = keyframe_profile
+                            .as_ref()
+                            .and_then(|(name, _)| {
+                                lapsewerk_develop::camera_profile::named(&camera_profiles, name)
+                            })
+                            .map(|cp| cp.path.clone());
+                        let recommended = keyframe_found.clone().filter(|_| !night_sky);
+                        let default_label = if recommended.is_some() {
+                            t.camera_profile_camera_look.to_owned()
+                        } else {
+                            t.camera_profile_default.to_owned()
+                        };
+                        let label_of = |path: &std::path::Path, name: &str| {
+                            let label = crate::text::camera_profile_name(lang, name);
+                            if recommended.as_deref() == Some(path) {
+                                format!("{label} ({})", t.recommended)
+                            } else {
+                                label
+                            }
+                        };
+                        let shown = usable
+                            .as_ref()
+                            .map_or_else(|| default_label.clone(), |c| label_of(c, &name_of(c)));
                         ui.add_enabled_ui(!busy, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(t.camera_profile);
                                 let combo = egui::ComboBox::from_id_salt("camera_profile")
                                     .selected_text(shown)
                                     .show_ui(ui, |ui| {
-                                        if ui
-                                            .selectable_label(usable.is_none(), t.camera_profile_default)
-                                            .clicked()
-                                        {
+                                        if ui.selectable_label(usable.is_none(), &default_label).clicked() {
                                             camera_profile_to = Some(None);
                                         }
                                         for cp in &camera_profiles {
                                             let on = usable.as_ref() == Some(&cp.path);
-                                            let label = crate::text::camera_profile_name(lang, &cp.name);
-                                            if ui
-                                                .selectable_label(on, label)
-                                                .on_hover_text(&cp.name)
-                                                .clicked()
-                                            {
+                                            let label = label_of(&cp.path, &cp.name);
+                                            // its own name; a colour look also says it has no tone curve here
+                                            let tip = if is_look_file(&cp.path) {
+                                                format!("{}: {}", cp.name, t.camera_profile_look_curve_tip)
+                                            } else {
+                                                cp.name.clone()
+                                            };
+                                            if ui.selectable_label(on, label).on_hover_text(tip).clicked() {
                                                 camera_profile_to = Some(Some(cp.path.clone()));
                                             }
                                         }
                                     });
                                 // The name the profile file gives itself (its own words, read at run time).
                                 if let Some(c) = usable.as_ref() {
-                                    combo.response.on_hover_text(name_of(c));
+                                    let tip = if is_look_file(c) {
+                                        format!("{}: {}", name_of(c), t.camera_profile_look_curve_tip)
+                                    } else {
+                                        name_of(c)
+                                    };
+                                    combo.response.on_hover_text(tip);
                                 }
                             });
+                            // The hints, the most important first: two shown, the rest under "more".
+                            let mut hints: Vec<ProfileHint> = Vec::new();
+                            if let Some(c) = missing {
+                                hints.push(ProfileHint::warn(t.camera_profile_missing.replace(
+                                    "{name}",
+                                    &crate::text::camera_profile_name(
+                                        lang,
+                                        crate::text::profile_name_in_file(&name_of(c)),
+                                    ),
+                                )));
+                            }
+                            // A night under a dark sky: colour profiles flicker and are noisier there.
+                            if usable.is_some() && night_sky {
+                                hints.push(ProfileHint::warn(t.camera_profile_night));
+                            }
+                            // The profile the keyframes were edited with: said, and offered when installed.
+                            let mut keyframes_chosen = None;
+                            if let Some((name, _)) = &keyframe_profile {
+                                let said = t
+                                    .camera_profile_keyframes
+                                    .replace("{name}", &crate::text::camera_profile_name(lang, name));
+                                match &keyframe_found {
+                                    Some(path) if usable.as_ref() == Some(path) => {
+                                        keyframes_chosen = Some(ProfileHint::small(format!(
+                                            "{said} {}",
+                                            t.camera_profile_keyframes_chosen
+                                        )));
+                                    }
+                                    Some(path) => hints.push(ProfileHint {
+                                        take: Some(path.clone()),
+                                        ..ProfileHint::small(said)
+                                    }),
+                                    None => hints.push(ProfileHint::small(format!(
+                                        "{said} {}",
+                                        t.camera_profile_keyframes_absent
+                                    ))),
+                                }
+                            }
                             // A profile without a tone curve of its own, for a camera whose brightness
                             // under it was not measured: it may look darker than the camera look.
                             if usable
@@ -2340,59 +2404,33 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
                                 .and_then(|c| camera_profiles.iter().find(|p| &p.path == c))
                                 .is_some_and(|p| !p.brightness_matched)
                             {
-                                ui.label(
-                                    RichText::new(t.camera_profile_unmatched)
-                                        .color(theme::WARN)
-                                        .size(12.5),
-                                );
+                                hints.push(ProfileHint::warn(t.camera_profile_unmatched));
                             }
-                            if let Some(c) = missing {
-                                ui.label(
-                                    RichText::new(t.camera_profile_missing.replace(
-                                        "{name}",
-                                        &crate::text::camera_profile_name(
-                                            lang,
-                                            crate::text::profile_name_in_file(&name_of(c)),
-                                        ),
-                                    ))
-                                    .color(theme::WARN)
-                                    .size(12.5),
-                                );
-                            }
-                            // The profile the keyframes were edited with: said, and offered when installed.
-                            if let Some((name, _)) = &keyframe_profile {
-                                let said = t
-                                    .camera_profile_keyframes
-                                    .replace("{name}", &crate::text::camera_profile_name(lang, name));
-                                let found = lapsewerk_develop::camera_profile::named(&camera_profiles, name);
-                                // One label for the sentences (one space between them), the button beside.
-                                ui.horizontal_wrapped(|ui| match found {
-                                    Some(cp) if usable.as_ref() == Some(&cp.path) => {
-                                        ui.label(theme::small(format!(
-                                            "{said} {}",
-                                            t.camera_profile_keyframes_chosen
-                                        )));
-                                    }
-                                    Some(cp) => {
-                                        ui.label(theme::small(&said));
-                                        if ui.small_button(t.camera_profile_keyframes_take).clicked() {
-                                            camera_profile_to = Some(Some(cp.path.clone()));
-                                        }
-                                    }
-                                    None => {
-                                        ui.label(theme::small(format!(
-                                            "{said} {}",
-                                            t.camera_profile_keyframes_absent
-                                        )));
-                                    }
+                            hints.extend(keyframes_chosen);
+                            // A colour look (a profile written as XMP): without its tone curve.
+                            if usable.as_ref().is_some_and(|c| is_look_file(c)) {
+                                hints.push(ProfileHint {
+                                    tip: Some(t.camera_profile_look_curve_tip),
+                                    ..ProfileHint::small(t.camera_profile_look_curve)
                                 });
                             }
                             // One or two sentences; the rest behind "more" (and in the step's help).
-                            ui.label(theme::small(t.camera_profile_hint));
+                            hints.push(ProfileHint::small(t.camera_profile_hint));
+                            let later = hints.split_off(hints.len().min(PROFILE_HINTS_SHOWN));
+                            for h in &hints {
+                                if let Some(path) = h.show(ui, t.camera_profile_keyframes_take) {
+                                    camera_profile_to = Some(Some(path));
+                                }
+                            }
                             egui::CollapsingHeader::new(theme::small(t.camera_profile_more))
                                 .id_salt("camera_profile_more")
                                 .default_open(false)
                                 .show(ui, |ui| {
+                                    for h in &later {
+                                        if let Some(path) = h.show(ui, t.camera_profile_keyframes_take) {
+                                            camera_profile_to = Some(Some(path));
+                                        }
+                                    }
                                     ui.label(theme::small(t.camera_profile_more_text));
                                 });
                         });
@@ -4729,6 +4767,69 @@ fn again_count_text(t: &Texts, line: &str) -> String {
             .replace("{range}", &format!("{first}–{last}")),
         _ => t.measure_again_all.to_owned(),
     }
+}
+
+/// Whether a camera profile's file is one written as XMP: a colour look of the raw software on its standard
+/// profile, developed without its tone curve.
+/// How many of step 4's hints on the colour profile show below it; the rest are under "more".
+const PROFILE_HINTS_SHOWN: usize = 2;
+
+/// A hint below step 4's colour profile: a sentence, a warning (yellow) or not, its details on
+/// hover, and a profile to take with a button.
+struct ProfileHint {
+    text: String,
+    warn: bool,
+    tip: Option<&'static str>,
+    take: Option<std::path::PathBuf>,
+}
+
+impl ProfileHint {
+    fn warn(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            warn: true,
+            tip: None,
+            take: None,
+        }
+    }
+
+    fn small(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            warn: false,
+            tip: None,
+            take: None,
+        }
+    }
+
+    /// Shows the hint; the profile to take when its button was clicked.
+    fn show(&self, ui: &mut egui::Ui, take_label: &str) -> Option<std::path::PathBuf> {
+        let mut taken = None;
+        // One label for the sentences, the button beside.
+        let text = if self.warn {
+            RichText::new(&self.text).color(theme::WARN).size(12.5)
+        } else {
+            theme::small(&self.text)
+        };
+        let Some(path) = &self.take else {
+            let r = ui.label(text);
+            if let Some(tip) = self.tip {
+                r.on_hover_text(tip);
+            }
+            return None;
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(text);
+            if ui.small_button(take_label).clicked() {
+                taken = Some(path.clone());
+            }
+        });
+        taken
+    }
+}
+
+fn is_look_file(p: &std::path::Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xmp"))
 }
 
 #[cfg(test)]

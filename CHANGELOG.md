@@ -1,5 +1,60 @@
 # Änderungen
 
+## 0.4.2 (23.12.2026)
+
+- **Farb-Look der Raw-Software als Farbprofil:** Schritt 4 („Farbprofil“) und `--camera-profile` bieten jetzt auch
+  die Profile der Raw-Software an, die als XMP-Datei auf ihrem Standard-Profil aufbauen – vor allem ihren Farb-Look,
+  mit dem viele Keyframes bearbeitet sind, dazu ihre Profile für Landschaft, Lebhaft, Neutral, Porträt und
+  Schwarzweiß. Lapsewerk rechnet sie wie die Raw-Software: das Standard-Profil der Kamera und danach die Farbtabelle
+  aus der XMP-Datei, dazu deren Regler (etwa Klarheit). Die Tonkurve des Profils bleibt vorerst weg: So angewendet,
+  wie Lapsewerk Gradationskurven rechnet, entfernte sie das Ergebnis messbar von der Raw-Software. Die Dateien werden
+  zur Laufzeit dort gelesen, wo die Raw-Software sie installiert hat; nichts wird kopiert oder mitgeliefert.
+  In der App heißen alle sechs einheitlich „Farb-Look der Raw-Software: …“ (etwa „Farb-Look der Raw-Software: Lebhaft“), der
+  Name aus der Datei steht im Tooltip. Schritt 4, Tooltip und Anleitung sagen dazu: ohne eigene Tonkurve – Kontrast
+  wie das Standard-Profil.
+- **Profil der Keyframes richtig erkannt:** Keyframes, die mit dem Farb-Look bearbeitet wurden, nennen in ihrer
+  XMP-Datei das Standard-Profil als Grundlage und den Farb-Look dazu. Schritt 4 und das Protokoll nannten deshalb das
+  Standard-Profil; jetzt nennen und bieten sie den Farb-Look an.
+- **Dunkler Vordergrund so hell wie in der Raw-Software:** Bei Keyframes aus einer anderen Raw-Software mit
+  „Tiefen“ im Plus blieben sehr dunkle Bildteile – ein Wald unter hellem Himmel, in der Nacht, in der Dämmerung und
+  am Tag – 2 bis 3 Blenden dunkler als dort, der Vordergrund wirkte flach. Lapsewerk hellt jetzt nur diese tiefsten
+  Bereiche weiter auf, wie es die Raw-Software tut; Mitteltöne, Himmel und Sterne bleiben, wie sie waren. In der
+  gemessenen Serie sank die Abweichung des Vordergrunds in der Dämmerung um gut die Hälfte (LightCraft-Patch).
+- **Himmelmaske aus einer Landschaftsmaske:** Eine Landschaftsmaske der Raw-Software mit dem Bereich „Himmel“ wurde
+  bisher übergangen. Jetzt wirkt sie wie eine Himmelmaske; der Nachthimmel bekommt damit nicht mehr zu viel Rot und
+  Gelb. Die übrigen Bereiche einer Landschaftsmaske (Berge, Pflanzen, Wasser …) bleiben weiter ohne Wirkung
+  (LightCraft-Patch). Punktfarben in einer Maske gibt es in LightCraft nicht; sie bleiben weg und werden jetzt gemeldet.
+- **Protokoll sagt mehr:** Eine Zeile `shadows:` nennt, wenn die tiefsten Schatten weiter aufgehellt werden (mit dem
+  Wert), eine Zeile `masks:` je Keyframe, welche Masken der anderen Raw-Software wirken und was wegbleibt. Die Zeile
+  `look:` nennt bei einem Farb-Look „the profile's colours“ (bei Schwarzweiß „black and white“) statt der Farben
+  eines DCP-Profils.
+- **Hinweis bei Nachtserien:** Ist für eine Nacht- oder Sternserie ein Farbprofil gewählt, empfehlen Schritt 4 und das
+  Protokoll (`hint:`) den Kamera-Look: Mit den Farb-Looks flackert und rauscht der Nachthimmel deutlich mehr.
+- **Aufhellen je Farbprofil:** Ohne `--verify` nahm ein neuer Lauf mit einem anderen Farb-Look die gespeicherten
+  Korrekturen des vorigen (auch dessen automatische Aufhellung), weil das Profil nicht zu ihrem Schlüssel gehörte.
+  Jetzt gehört es dazu; Serien ohne Profil behalten ihre gespeicherten Korrekturen.
+- **Kleinigkeiten:** Eine leere Profildatei heißt jetzt „leer oder beschädigt“ statt „ein Preset“.
+  `render --from-project` sagt es auch, wenn nur der gespeicherte Befehl ein Profil nennt und die Einstellungen den
+  Kamera-Look. Im DMG heißt der Programme-Link jetzt „Applications“ (macOS zeigt ihn in der Sprache des Macs), und die
+  App im DMG trägt ihr eigenes Notarisierungs-Ticket (erster Start auch ohne Netz).
+- **Nach der letzten Testrunde:**
+  - Der Nacht-Hinweis kommt nur noch bei Nächten unter dunklem Himmel (Sterne, Mondlicht), nicht mehr bei
+    Dämmerung oder blauer Stunde, und spricht von „Farbprofil“ statt „Farb-Look“ (gilt für alle Profile).
+  - Schritt 4 zeigt unter dem Farbprofil höchstens zwei Hinweise, den wichtigsten zuerst; die übrigen stehen unter
+    „Mehr zum Farbprofil“. Der Satz zur Tonkurve heißt jetzt „Wirkt im Kontrast wie das Standard-Profil.“ (Details im
+    Tooltip). Ist das Profil der Keyframes installiert, steht „(empfohlen)“ bei ihm statt beim Kamera-Look
+    (außer bei Nachtserien).
+  - Protokoll: In der Zeile `masks:` bekommen gleichnamige Masken den Namen ihrer Teilmaske dazu (etwa
+    „Maske 1 / Berge“) oder eine Nummer; die interne Belichtungsmaske eines Zeitraffer-Programms heißt neutral
+    „the time-lapse tool's own exposure correction“. Ein Lauf mit gespeicherter Analyse oder gespeicherten
+    Korrekturen schreibt die Zeilen `keyframes:` und `auto bright:` wie ein frischer Lauf.
+  - Eine leere oder beschädigte Profildatei meldet Lapsewerk jetzt, bevor die Bilder geöffnet werden, für `.dcp` und
+    `.xmp` gleich („is empty or damaged“).
+  - `render --from-project` löst einen Profilnamen (statt eines Pfads) im gespeicherten Projekt wie
+    `--camera-profile NAME` auf, statt das Profil als fehlend zu melden.
+  - Anleitung: Mit dem Farb-Look „Schwarzweiß“ hellt die automatische Aufhellung derzeit nicht auf.
+  - Die Bilder bleiben unverändert (dekodiert bitgleich zum vorigen Stand).
+
 ## 0.4.1 (22.12.2026)
 
 - **Kräftige Farben laufen weich aus:** Sehr gesättigte Flächen – ein türkiser Bergsee, ein heller blauer Himmel –

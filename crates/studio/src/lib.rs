@@ -332,8 +332,8 @@ pub fn open(
             let p = seq.use_camera_profile(path).map_err(|e| e.to_string())?;
             let (make, model) = seq.camera();
             rep.note(&format!(
-                "colour:        DCP camera profile {} ({}){}",
-                p.name,
+                "colour:        {} ({}){}",
+                p.words(),
                 p.path.display(),
                 if p.fits(&make, &model) {
                     String::new()
@@ -396,6 +396,12 @@ pub fn open(
         rep.note(&format!(
             "look:          {}",
             match chosen {
+                _ if seq.camera_profile_black_and_white() => {
+                    "the profile's black and white for every frame (keyframes add their edits on top)".into()
+                }
+                _ if seq.camera_profile().is_some_and(|p| p.base.is_some()) => {
+                    "the profile's colours for every frame (keyframes add their edits on top)".into()
+                }
                 _ if seq.camera_profile().is_some() => {
                     "the DCP camera profile's colours for every frame (keyframes add their edits on top)".into()
                 }
@@ -644,14 +650,7 @@ pub(crate) fn analyse_reusing(
     };
     let (mut ramp, mut checks) = exposure::verified_compensation(n, &steps, &as_shot.raw, 10, 0.1);
     let edits = measure::keyframe_edits(seq, plan, &as_shot.stops, &local, opts.pass(), opts.reference)?;
-    if edits.iter().any(|e| e.abs() > 0.05) {
-        let (lo, hi) = edits
-            .iter()
-            .fold((f64::MAX, f64::MIN), |(lo, hi), e| (lo.min(*e), hi.max(*e)));
-        rep.note(&format!(
-            "keyframes:     their settings change the brightness by {lo:+.2} to {hi:+.2} stops; kept (not deflickered)"
-        ));
-    }
+    note_keyframe_brightness(&edits, rep);
     // What the light did, without what the keyframes do on purpose.
     let unedited: Vec<Option<f64>> = as_shot
         .stops
@@ -1248,10 +1247,27 @@ fn scene_ev(e: &exposure::Exposure) -> f64 {
 /// sky far below; dusk about 8).
 const NIGHT_EV: f64 = 6.0;
 
+/// Below this scene light ([`scene_ev`]) a night series is a dark night sky (stars, moonlight:
+/// a starry sky -6 to -3), not dusk or a blue hour (a dawn at a lake 2-4) nor a lit city (4-5).
+const NIGHT_SKY_EV: f64 = 0.0;
+
 /// Whether `seq` is a night series by its exposures (the median frame's scene light below
 /// [`NIGHT_EV`]): a starry sky has no change of light to tell it by. `false` without exposure data.
 #[must_use]
 pub fn night_series(seq: &Sequence) -> bool {
+    median_scene_ev(seq).is_some_and(|m| m < NIGHT_EV)
+}
+
+/// Whether `seq` is a night under a dark sky by its exposures (most frames' scene light below
+/// [`NIGHT_SKY_EV`]: stars, moonlight), not dusk, a blue hour or a lit city: where a colour
+/// profile makes the night sky flicker more ([`night_look_hint`]). `false` without exposure data.
+#[must_use]
+pub fn night_sky_series(seq: &Sequence) -> bool {
+    median_scene_ev(seq).is_some_and(|m| m < NIGHT_SKY_EV)
+}
+
+/// The median frame's scene light ([`scene_ev`]) of `seq`; `None` without exposure data.
+fn median_scene_ev(seq: &Sequence) -> Option<f64> {
     let mut ev: Vec<f64> = seq
         .frames()
         .iter()
@@ -1259,11 +1275,8 @@ pub fn night_series(seq: &Sequence) -> bool {
         .map(|e| scene_ev(&e))
         .filter(|v| v.is_finite())
         .collect();
-    if ev.is_empty() {
-        return false;
-    }
     ev.sort_by(f64::total_cmp);
-    ev.get(ev.len() / 2).is_some_and(|m| *m < NIGHT_EV)
+    ev.get(ev.len() / 2).copied()
 }
 
 /// Below this scene light ([`scene_ev`]) a frame is not a day, however bright the camera made
@@ -1481,6 +1494,143 @@ fn smoothed_triangle(values: &[f64], radius: usize) -> Vec<f64> {
         .collect()
 }
 
+/// Says what of the keyframes' edits from another raw editor develops differently than its sliders
+/// alone say: the deepest shadows lifted further ([`Sequence::deep_shadows`]), and their masks, which
+/// of them develop and what is left out ([`Sequence::keyframe_masks`]).
+pub(crate) fn note_keyframe_edits(seq: &Sequence, rep: &dyn Reporter) {
+    if let Some(stops) = seq.deep_shadows() {
+        rep.note(&format!(
+            "shadows:       keyframes from another raw editor: their Shadows lift the deepest parts further, as there (up to {stops:+.1} stops at full Shadows)"
+        ));
+    }
+    // One line per set of masks, with the keyframes that have it (a sequence whose every frame has a sidecar
+    // says it once).
+    let mut lines: Vec<(String, Vec<usize>)> = Vec::new();
+    for (frame, masks) in seq.keyframe_masks() {
+        let words = |what: &str| match what {
+            // a landscape mask's other parts (mountains, plants, water …)
+            "AI mask (0)" => "a landscape part other than the sky".to_owned(),
+            "LocalPointColors" => "its point colours".to_owned(),
+            other => other.to_owned(),
+        };
+        let named = mask_names(&masks);
+        let (used, left): (Vec<_>, Vec<_>) = masks.iter().zip(&named).partition(|(m, _)| !m.kinds.is_empty());
+        let used: Vec<String> = used
+            .iter()
+            .map(|(m, name)| {
+                let kinds = m
+                    .kinds
+                    .iter()
+                    .map(|k| {
+                        if k == "sky" {
+                            "sky, found in each frame".to_owned()
+                        } else {
+                            k.clone()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if m.left_out.is_empty() {
+                    format!("{name} ({kinds})")
+                } else {
+                    let without: Vec<String> = m.left_out.iter().map(|w| words(w)).collect();
+                    format!("{name} ({kinds}; without {})", without.join(", "))
+                }
+            })
+            .collect();
+        let left: Vec<String> = left
+            .iter()
+            .map(|(m, name)| {
+                let why: Vec<String> = m.left_out.iter().map(|w| words(w)).collect();
+                format!("{name} ({}: no counterpart here)", why.join(", "))
+            })
+            .collect();
+        let mut parts = Vec::new();
+        if !used.is_empty() {
+            parts.push(format!("used {}", used.join(", ")));
+        }
+        if !left.is_empty() {
+            parts.push(format!("left out {}", left.join(", ")));
+        }
+        let said = parts.join("; ");
+        match lines.iter_mut().find(|(s, _)| *s == said) {
+            Some((_, frames)) => frames.push(frame),
+            None => lines.push((said, vec![frame])),
+        }
+    }
+    for (said, frames) in lines {
+        let mut at: Vec<String> = frames.iter().take(6).map(|f| (f + 1).to_string()).collect();
+        if frames.len() > at.len() {
+            at.push(format!("… ({} in all)", frames.len()));
+        }
+        rep.note(&format!(
+            "masks:         keyframe{} {} (from 1): {said}",
+            if frames.len() == 1 { "" } else { "s" },
+            at.join(", ")
+        ));
+    }
+}
+
+/// Says how far the keyframes' own settings change the brightness (`edits`, stops per frame), when
+/// they do: kept, not deflickered. Said by a fresh analysis and by one kept from before alike.
+pub(crate) fn note_keyframe_brightness(edits: &[f64], rep: &dyn Reporter) {
+    if edits.iter().any(|e| e.abs() > 0.05) {
+        let (lo, hi) = edits
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(lo, hi), e| (lo.min(*e), hi.max(*e)));
+        rep.note(&format!(
+            "keyframes:     their settings change the brightness by {lo:+.2} to {hi:+.2} stops; kept (not deflickered)"
+        ));
+    }
+}
+
+/// How the protocol names a keyframe's `masks` (one each): their name in quotes; one named like
+/// another with its parts' names ("Maske 1 / Berge") or else a number ("Maske 1 (2)"); a time-lapse
+/// tool's internal correction of the exposure alone (named "#… internal …") in plain words.
+fn mask_names(masks: &[lapsewerk_develop::masks::Foreign]) -> Vec<String> {
+    let internal = |m: &lapsewerk_develop::masks::Foreign| {
+        m.exposure_only && m.name.starts_with('#') && m.name.to_lowercase().contains("internal")
+    };
+    let plain: Vec<String> = masks
+        .iter()
+        .map(|m| {
+            let twin = masks.iter().filter(|o| o.name == m.name).count() > 1;
+            if twin && !m.parts.is_empty() {
+                format!("{} / {}", m.name, m.parts.join(", "))
+            } else {
+                m.name.clone()
+            }
+        })
+        .collect();
+    plain
+        .iter()
+        .enumerate()
+        .zip(masks)
+        .map(|((i, name), m)| {
+            if internal(m) {
+                return "the time-lapse tool's own exposure correction".to_owned();
+            }
+            if plain.iter().filter(|o| *o == name).count() > 1 {
+                let n = plain.iter().take(i + 1).filter(|o| *o == name).count();
+                format!("\"{name}\" ({n})")
+            } else {
+                format!("\"{name}\"")
+            }
+        })
+        .collect()
+}
+
+/// A hint for a night throughout (a starry sky, [`night_sky_series`], not day into night) developed with a
+/// camera profile: its colours strengthen the night's faint ones, so it flickers and is noisier than the
+/// camera look (a starry night with the raw software's colour looks: 4-5 times the flicker, twice the
+/// noise). `None` otherwise.
+#[must_use]
+pub fn night_look_hint(seq: &Sequence, a: &Analysis) -> Option<String> {
+    (seq.camera_profile().is_some() && !a.day_to_night() && night_sky_series(seq)).then(|| {
+        "hint:          a night series with a colour profile: the camera look is recommended here (with the profile, the night sky flickers more and is noisier; --camera-profile camera-look)".to_owned()
+    })
+}
+
 /// The most the check pass moves a frame (stops): after the first pass, flicker left is a few
 /// hundredths of a stop.
 const CHECK_MOST: f64 = 0.1;
@@ -1518,6 +1668,10 @@ pub fn correct(
         r.video.width, r.video.height, r.position.0, r.position.1
     ));
     note_upscale(seq, &r, rep);
+    note_keyframe_edits(seq, rep);
+    if let Some(hint) = night_look_hint(seq, a) {
+        rep.note(&hint);
+    }
     // How much brighter or darker each frame is shown than the light it had: the day-to-night
     // share and the shape drawn by hand.
     let mut brighten = vec![0.0; offsets.len()];

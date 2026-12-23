@@ -1,7 +1,7 @@
 # LightCraft integration
 
 Lapsewerk develops frames with [LightCraft](https://github.com/storytold/lightcraft) (MIT OR Apache-2.0),
-used as a git dependency pinned to one commit of [`t-kramarczyk/lightcraft-lapsewerk`](https://github.com/t-kramarczyk/lightcraft-lapsewerk) (`b851bad`:
+used as a git dependency pinned to one commit of [`t-kramarczyk/lightcraft-lapsewerk`](https://github.com/t-kramarczyk/lightcraft-lapsewerk) (`96c50af`:
 upstream `db37923ad` of 21.12.2026 plus additive patches, see its `LAPSEWERK.md`). Cargo fetches it with the git CLI (`.cargo/config.toml`).
 
 ## What is used
@@ -17,7 +17,10 @@ upstream `db37923ad` of 21.12.2026 plus additive patches, see its `LAPSEWERK.md`
 | `sidecar::parse_sidecar` (patches 5, 6) | A crs sidecar's crop and masks turned by the file's orientation (portrait raws) |
 | `SourceRef::File::max_edge` | Loading the source at the size the output needs (+25 %, `no_binning_below`) |
 | `lightcraft_raw::decode` + `normalized` | Raw sensor brightness, to verify exposure steps |
+| `look_profiles::read_based_xmp`, `color_table::look_table::{decode, stacked}`, `profiles::Look::apply_to` (patch) | A profile written as XMP that builds on a DCP (`crs:CameraProfile` + `crs:LookTable`): the DCP with its own look table and then the file's, the file's settings on every render (`camera_profile::read_for`) |
 | `sidecar::find_sidecar` | Which frames are keyframes (have an XMP sidecar), by LightCraft's own naming rules |
+| `crs_masks::masks` (patch: point colours reported) | The keyframes' masks from another raw editor, what develops and what is left out (`masks::foreign`, log line `masks:`) |
+| `RenderJob::with_deep_shadows` (patch) | Keyframes edited in another raw editor: positive Shadows lifts the deepest neighbourhoods further, as that editor does (`DEEP_SHADOWS`) |
 | `Session::export_job` → `RenderJob::run` | Detached renders on worker threads: linear float Rec. 2020 for measuring, 16-bit sRGB for export |
 
 Nothing is written by these calls: no LightCraft library, no sidecars.

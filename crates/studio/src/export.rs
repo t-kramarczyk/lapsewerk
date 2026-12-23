@@ -310,7 +310,7 @@ pub fn render(
             if args.base_look { "on" } else { "off" }
         );
         let made = match seq.camera_profile() {
-            Some(p) => format!("{made}; colour: DCP camera profile {}", p.name),
+            Some(p) => format!("{made}; colour: {}", p.words()),
             None => made,
         };
         let mut i = w.next();
@@ -960,10 +960,17 @@ fn args_in_words(args: &RenderArgs, n: usize) -> Vec<String> {
             ""
         }
     ));
-    // A DCP camera profile by its file and content (none: the camera look, said by no line, as before).
+    // A DCP camera profile (or a profile written as XMP on one) by its file and content (none: the camera
+    // look, said by no line, as before).
     if let Some(path) = &args.camera_profile {
+        let xmp = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xmp"));
         words.push(format!(
-            "colour: DCP camera profile {} {}",
+            "colour: {} {} {}",
+            if xmp {
+                "profile written as XMP"
+            } else {
+                "DCP camera profile"
+            },
             path.display(),
             lapsewerk_develop::camera_profile::print_of(path).unwrap_or_else(|| "unreadable".to_owned())
         ));
@@ -1202,7 +1209,7 @@ fn note_delivery(
         "colour     {}\n",
         seq.camera_profile().map_or_else(
             || "camera look".to_owned(),
-            |p| format!("DCP camera profile {} (made for the {})", p.name, p.camera_model)
+            |p| format!("{} (made for the {})", p.words(), p.camera_model)
         )
     ));
     text.push_str(&format!(

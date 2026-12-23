@@ -306,6 +306,8 @@ pub fn analyse_cached(
         } else {
             "analysis:      as measured before (the photos and keyframes are unchanged)"
         });
+        // What a fresh analysis says of the keyframes, said here too.
+        crate::note_keyframe_brightness(&a.edits, rep);
         crate::use_steady_hs_ranges(seq, plan, &a, rep);
         return Ok(a);
     }
@@ -880,7 +882,7 @@ pub fn correct_cached(
         return crate::correct(seq, plan, a, opts, render, rep);
     }
     let key = format!(
-        "{} {:?} {} {:?} {:?}{}{}{} {:.4}",
+        "{} {:?} {} {:?} {:?}{}{}{} {:.4}{}",
         key(seq, plan, opts),
         render.deflicker,
         render.passes,
@@ -895,7 +897,15 @@ pub fn correct_cached(
             ""
         },
         // The video's shape: a crop wider than it is made taller (`framed_plan`).
-        render.video.width as f64 / render.video.height.max(1) as f64
+        render.video.width as f64 / render.video.height.max(1) as f64,
+        // The camera profile (by its content): the automatic lift and the checks in the finished look
+        // render with it (a profile's colour look reused the lift worked out for its black and white).
+        // Without one as before, so corrections kept by earlier versions stay valid.
+        if seq.camera_profile().is_some() {
+            format!(" profile {}", profile_text(seq))
+        } else {
+            String::new()
+        }
     );
     let key = lapsewerk_video::frames::fingerprint(&key);
     let path = folder.join(CORRECTIONS_FILE);
@@ -924,6 +934,23 @@ pub fn correct_cached(
         && let Some(lift) = lift_of(&v, render)
     {
         rep.note("corrections:   as worked out before (same photos, keyframes and settings)");
+        // What a fresh run says before its corrections, said here too.
+        crate::note_keyframe_edits(seq, rep);
+        if let Some(hint) = crate::night_look_hint(seq, a) {
+            rep.note(&hint);
+        }
+        // The automatic lift as the fresh run said it (kept with the corrections); from a file
+        // written before it was kept, in short.
+        if let Some(said) = v.get("autoBright").and_then(Value::as_str) {
+            rep.note(said);
+        } else if let Some(points) = &lift {
+            match points.first() {
+                Some((_, b)) => rep.note(&format!(
+                    "auto bright:   lifted by {b:+.2} stops (as worked out before)"
+                )),
+                None => rep.note("auto bright:   bright enough as shot: left as it is"),
+            }
+        }
         let mut r = render.clone();
         if let Some(lift) = lift {
             r.brightness = lift;
@@ -961,7 +988,12 @@ pub fn correct_cached(
             render: r,
         });
     }
-    let c = crate::correct(seq, plan, a, opts, render, rep)?;
+    let noted = AutoBrightNoted {
+        rep,
+        said: std::sync::Mutex::new(None),
+    };
+    let c = crate::correct(seq, plan, a, opts, render, &noted)?;
+    let auto_bright = noted.said.into_inner().ok().flatten();
     let v = json!({
         "key": key,
         "offsets": nums(&c.offsets),
@@ -970,12 +1002,39 @@ pub fn correct_cached(
         "check": corrections_check(&c.offsets, &c.brightening, c.size),
         "lift": c.render.brightness.iter().map(|(f, b)| json!([f, b])).collect::<Vec<_>>(),
         "dustSeen": c.dust_seen,
+        "autoBright": auto_bright,
     });
     let tmp = folder.join(format!("{CORRECTIONS_FILE}.{}.tmp", std::process::id()));
     if std::fs::write(&tmp, v.to_string()).is_ok() && std::fs::rename(&tmp, &path).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     Ok(c)
+}
+
+/// A reporter passing everything on to `rep` that keeps the line of the automatic lift
+/// ("auto bright:"), to say it again when the corrections are reused.
+struct AutoBrightNoted<'a> {
+    rep: &'a dyn Reporter,
+    said: std::sync::Mutex<Option<String>>,
+}
+
+impl Reporter for AutoBrightNoted<'_> {
+    fn progress(&self, step: crate::Step, done: usize, total: usize) {
+        self.rep.progress(step, done, total);
+    }
+
+    fn note(&self, line: &str) {
+        if line.starts_with("auto bright:")
+            && let Ok(mut said) = self.said.lock()
+        {
+            *said = Some(line.to_owned());
+        }
+        self.rep.note(line);
+    }
+
+    fn cancelled(&self) -> bool {
+        self.rep.cancelled()
+    }
 }
 
 /// A fingerprint of the kept corrections themselves.

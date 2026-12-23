@@ -97,7 +97,7 @@ Bildpflege beim Rendern (jeweils einzeln zuschaltbar):
 | `--stabilize` | Verwacklung ausgleichen |
 | `--sharpen F` / `--sharpen-night F` | fertiges Video nachschärfen (App: 0,3); mit `--sharpen-night` zur Nacht hin abgeschwächt (App: 0,1) |
 | `--lens-vignette` | mit Objektivprofil aus der Datenbank auch die Randabdunklung ausgleichen |
-| `--camera-profile NAME` | alle Bilder mit einem installierten DCP-Farbprofil entwickeln statt mit dem Kamera-Look (Name wie in der Liste, oder Pfad einer `.dcp`-Datei) |
+| `--camera-profile NAME` | alle Bilder mit einem installierten Farbprofil entwickeln statt mit dem Kamera-Look: DCP-Profile und die XMP-Profile der Raw-Software, die auf einem DCP-Profil aufbauen (Name wie in der Liste, oder Pfad einer `.dcp`- bzw. Profil-`.xmp`-Datei) |
 | `--camera-profiles` | die installierten Farbprofile für die Kamera der Serie auflisten, nichts rendern: `lapsewerk --camera-profiles ORDNER` |
 | `--skip-first N` / `--skip-last N` | Probeaufnahmen am Anfang/Ende weglassen |
 | `--keep-light F` | Tag ↔ Nacht: Anteil F des echten Lichtwechsels behalten (App: 0,1) |

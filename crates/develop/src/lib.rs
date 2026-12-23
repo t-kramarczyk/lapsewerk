@@ -322,6 +322,9 @@ pub struct Sequence {
     /// The camera profile every frame develops with ([`Self::use_camera_profile`]): its profile id in
     /// the session, and what it is. `None`: the camera look.
     camera_profile: Option<(String, camera_profile::CameraProfile)>,
+    /// What a profile written as XMP adds to its DCP ([`camera_profile::ProfileLook`]): applied to every
+    /// render with the camera profile ([`Self::render_job`]).
+    camera_look: Option<camera_profile::ProfileLook>,
     /// Each frame's own profile setting before the camera profile was chosen: what its sidecar keeps.
     own_profiles: Vec<String>,
     /// Each frame's as-shot white balance (temperature, tint) read through the chosen camera profile's
@@ -329,6 +332,8 @@ pub struct Sequence {
     profile_as_shot: Mutex<BTreeMap<usize, Option<(f64, f64)>>>,
     /// The tonal range each frame's Highlights work in ([`Self::use_hs_ranges`]); empty: each frame's own.
     hs_ranges: Vec<Option<FrameRange>>,
+    /// Whether the last plan's keyframes were edited in another raw editor ([`DEEP_SHADOWS`]).
+    edited_elsewhere: std::sync::atomic::AtomicBool,
 }
 
 impl Sequence {
@@ -416,9 +421,11 @@ impl Sequence {
             skipped_gaps,
             lens_vignette: false,
             camera_profile: None,
+            camera_look: None,
             own_profiles: Vec::new(),
             profile_as_shot: Mutex::new(BTreeMap::new()),
             hs_ranges: Vec::new(),
+            edited_elsewhere: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -668,7 +675,9 @@ impl Sequence {
 
     /// Develops every frame with the camera profile (`.dcp`) at `path` from now on, in place of the
     /// camera look: its matrices, hue/saturation map and tone replace the raws' own colour model when
-    /// they are decoded. Call before the plan is made ([`Self::plan`]), so the analysis, the keyframes
+    /// they are decoded. A profile written as XMP that builds on one of the camera's DCP profiles
+    /// ([`camera_profile::CameraProfile::read_for`]) develops as that DCP with its table, and its settings on
+    /// every render. Call before the plan is made ([`Self::plan`]), so the analysis, the keyframes
     /// and the export develop alike. Pictures that are not raws ignore it. Not calling it keeps the camera
     /// look, as before. Sidecars written afterwards keep each frame's own profile setting.
     ///
@@ -676,10 +685,12 @@ impl Sequence {
     /// When the file cannot be read or is no camera profile.
     pub fn use_camera_profile(&mut self, path: &Path) -> Result<camera_profile::CameraProfile, Error> {
         use lightcraft_engine::catalog::Op;
-        let (info, loaded) = camera_profile::CameraProfile::read(path).map_err(|reason| Error::Path {
-            path: path.to_path_buf(),
-            reason,
-        })?;
+        let (make, model) = self.camera();
+        let (info, loaded, look) =
+            camera_profile::CameraProfile::read_for(path, &make, &model).map_err(|reason| Error::Path {
+                path: path.to_path_buf(),
+                reason,
+            })?;
         let id = format!(
             "{}lapsewerk-{}",
             lightcraft_engine::cmd::dcp_profiles::DCP_PREFIX,
@@ -727,7 +738,43 @@ impl Sequence {
                 })?;
         }
         self.camera_profile = Some((id, info.clone()));
+        self.camera_look = look;
         Ok(info)
+    }
+
+    /// Whether the profile written as XMP that every frame develops with ([`Self::use_camera_profile`]) makes
+    /// them black and white.
+    #[must_use]
+    pub fn camera_profile_black_and_white(&self) -> bool {
+        self.camera_look
+            .as_ref()
+            .is_some_and(camera_profile::ProfileLook::black_and_white)
+    }
+
+    /// How much further the last plan's renders lift the deepest shadows ([`DEEP_SHADOWS`], stops at full
+    /// positive Shadows): `Some` when its keyframes were edited in another raw editor.
+    #[must_use]
+    pub fn deep_shadows(&self) -> Option<f32> {
+        self.edited_elsewhere
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .then_some(DEEP_SHADOWS)
+    }
+
+    /// The local corrections (masks) another raw editor wrote in each keyframe's sidecar, and what became of
+    /// them ([`masks::foreign`]): keyframes with any, in order.
+    #[must_use]
+    pub fn keyframe_masks(&self) -> Vec<(usize, Vec<masks::Foreign>)> {
+        self.keyframe_frames()
+            .into_iter()
+            .filter_map(|f| {
+                let text = std::fs::read_to_string(self.sidecar(f)?).ok()?;
+                if !edited_elsewhere(&text) {
+                    return None;
+                }
+                let list = masks::foreign(&text);
+                (!list.is_empty()).then_some((f, list))
+            })
+            .collect()
     }
 
     /// The camera profile every frame develops with ([`Self::use_camera_profile`]); `None`: the camera look.
@@ -1398,21 +1445,26 @@ impl Sequence {
             frames.push(0);
         }
         let mut bases = Vec::with_capacity(frames.len());
+        let mut elsewhere = false;
         for &f in &frames {
             let mut d = self.settings(f)?;
+            let text = self.sidecar(f).and_then(|p| std::fs::read_to_string(p).ok());
             // A crop switched off but kept in the file (HasCrop False beside its edges):
             // taken, as established time-lapse tools take it, so the crop blends towards it like any other.
             if d.crop.geometry.is_identity()
-                && let Some(text) = self.sidecar(f).and_then(|p| std::fs::read_to_string(p).ok())
+                && let Some(text) = &text
                 && let Some(size) = self.source_size(f)
-                && let Some(g) = crop_switched_off(&text, size)
+                && let Some(g) = crop_switched_off(text, size)
             {
                 d.crop.geometry = g;
             }
+            elsewhere |= text.as_deref().is_some_and(edited_elsewhere);
             bases.push((f, d));
         }
         // Masks blend by name, whatever their order in each keyframe: every keyframe gets all of
         // them in one order, those it lacks with no effect (so they fade in or out).
+        self.edited_elsewhere
+            .store(elsewhere, std::sync::atomic::Ordering::Relaxed);
         let mut settings: Vec<DevelopSettings> = bases.iter().map(|(_, d)| d.clone()).collect();
         masks::align(&mut settings);
         one_process(&mut settings);
@@ -1504,6 +1556,12 @@ impl Sequence {
         // LightCraft samples (a "sky" prompt holding the grid), for this render only: what is
         // saved stays a sky mask, found anew in every frame.
         let mut settings = settings;
+        // A profile written as XMP: its settings on top of the frame's (its table is in the DCP).
+        if let (Some((profile, _)), Some(look)) = (&self.camera_profile, &self.camera_look)
+            && settings.profile.id == *profile
+        {
+            look.apply_to(&mut settings);
+        }
         if has_sky_mask(&settings)
             && let Some(seg) = self.sky_seg(id, &settings)
         {
@@ -1529,6 +1587,10 @@ impl Sequence {
         // which moves with the clouds.
         if let Some(range) = self.hs_ranges.get(frame).copied().flatten() {
             job = job.with_hs_range(Some(range));
+        }
+        // Shadows edited in another raw editor reach as deep as there (`DEEP_SHADOWS`).
+        if self.edited_elsewhere.load(std::sync::atomic::Ordering::Relaxed) {
+            job = job.with_deep_shadows(DEEP_SHADOWS);
         }
         Ok(job)
     }
@@ -2406,6 +2468,22 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// How much further Shadows lifts the deepest neighbourhoods when the keyframes were edited in another raw
+/// editor (LightCraft patch `RenderRequest::deep_shadows`: stops at full positive Shadows, from 3 stops below
+/// middle grey to all of it at 7). Against that editor's reference renders of the same sidecars, LightCraft's
+/// Shadows left a dark forest under a bright sky (Shadows +70, 489 frames) 1.8 to 3.0 stops darker by night, at
+/// dawn and by day, while a foreground of middle tones (Shadows +39, 507 frames) and the skies were within 0.3
+/// stops. Every global change tried (all Light and Presence sliders at 0, Shadows +100, the parametric or the
+/// point curve) lifted the second series' middle shadows past its reference as much as it closed the forest's
+/// gap; a lift of the deepest neighbourhoods alone closes most of it and leaves the second series as it was.
+pub const DEEP_SHADOWS: f32 = 2.0;
+
+/// Whether a sidecar's develop settings are another raw editor's (crs values and no LightCraft settings,
+/// which win when both are there).
+fn edited_elsewhere(text: &str) -> bool {
+    has_crs_settings(text) && !text.contains("lc:settings")
+}
+
 /// Whether an XMP text holds crs develop values (as other raw editors write them) (`crs:Exposure2012="…"` as an
 /// attribute or `<crs:Exposure2012>` as an element), not just the namespace and version marks.
 fn has_crs_settings(text: &str) -> bool {
@@ -2854,6 +2932,32 @@ mod tests {
         );
         std::fs::write(&side, edited).unwrap();
         assert_ne!(seq.sidecar_develop_text(0).unwrap(), text);
+    }
+
+    #[test]
+    fn shadows_reach_deeper_only_for_another_editors_keyframes() {
+        let deep = |name: &str, crs: bool| {
+            let paths = frames(name, 2);
+            if crs {
+                std::fs::write(
+                    paths[0].with_extension("xmp"),
+                    "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+                     <rdf:Description xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\" \
+                     crs:ProcessVersion=\"15.4\" crs:Exposure2012=\"+0.50\" crs:Shadows2012=\"+70\"/>\
+                     </rdf:RDF></x:xmpmeta>",
+                )
+                .unwrap();
+            }
+            let mut seq = Sequence::open(&paths).unwrap();
+            let plan = seq.plan(Interpolation::Linear).unwrap();
+            let job = seq
+                .render_job(1, plan.settings(1, 0.0), 64, 64, Output::Preview8)
+                .unwrap();
+            let _ = std::fs::remove_dir_all(paths[0].parent().unwrap());
+            job.request.deep_shadows
+        };
+        assert!(deep("deep-crs", true) > 0.0);
+        assert_eq!(deep("deep-own", false), 0.0);
     }
 
     #[test]

@@ -203,7 +203,8 @@ geglättet). `--auto-brightness` hebt eine zu dunkel gezeigte Serie einmal für 
 zu dunkler Tag auf Tageshelligkeit, eine Sternennacht so, dass der Himmel dunkel bleibt, etwa 30 von 255). Als Tag
 gilt dabei nur, was laut Belichtung (EXIF) bei Tageslicht entstand: eine hell belichtete, beleuchtete Nacht (Platz,
 Lichtshow im Dunst) wird nicht wie ein Tag angehoben. In der App schaltet „Zu dunkle Serie automatisch aufhellen“
-(Schritt 4) das ab.
+(Schritt 4) das ab. Mit dem Farb-Look „Schwarzweiß“ hellt die automatische Aufhellung eine dunkle Serie derzeit nicht
+auf; wer sie heller möchte, stellt die Belichtung im Keyframe ein oder zieht die Handkurve.
 `--base-look` gibt unbearbeiteten Serien einen Grund-Look: Tiefen auf, Lichter gehalten. Vom Tag in die Nacht werden
 die dunklen Töne in der dunkleren Hälfte des Lichtwechsels tiefer, damit die Nacht dunkel und klar bleibt statt grau;
 die Farben bleiben dabei, wie sie sind (alle drei Kanäle um denselben Faktor).
@@ -215,14 +216,26 @@ aus einem anderen Raw-Programm kommen. Dessen Standardprofil zeigt dieselben Reg
 Lichter, Tiefen und Weißabgleich übernimmt Lapsewerk, die Grundfarbe bleibt die der Kamera. Wer es blasser möchte,
 senkt die Sättigung im Keyframe. Seit 0.4 lässt sich stattdessen ein installiertes DCP-Farbprofil wählen
 (Schritt 4 „Farbprofil“, `--camera-profile NAME`; `lapsewerk --camera-profiles ORDNER` listet die vorhandenen).
+Seit 0.4.2 stehen dort auch die Profile der Raw-Software, die als XMP-Datei auf ihrem Standard-Profil aufbauen, etwa
+ihr Farb-Look: Lapsewerk rechnet sie wie die Raw-Software als das Standard-Profil der Kamera plus die Farbtabelle und
+die Regler aus der XMP-Datei (gelesen, wo die Raw-Software sie installiert hat; nichts wird kopiert). Diese Farb-Looks
+rechnet Lapsewerk **ohne eigene Tonkurve – Kontrast wie das Standard-Profil** (die Tonkurve des Profils entfernte das
+Ergebnis messbar von der Raw-Software). Der Farb-Look „Farbe“ sieht deshalb dem Standard-Profil sehr ähnlich.
 Nennen die XMP-Keyframes ein Profil, meldet das Protokoll es in einer Zeile `colour:`. Das Profil ändert die
 Grundfarben aller Bilder, bringt das Ergebnis aber nicht automatisch näher an das andere Programm: Serien von
 Kameras, die noch nicht vermessen sind, können damit dunkler werden (Schritt 4 sagt es), und ein fast schwarzer
-Sternenhimmel wird rötlicher und rauschiger – das Profil verstärkt schwache Farben, so rechnet es selbst. Eingestellte Kelvin-Werte und „wie aufgenommen“ gelten mit Profil auf
+Sternenhimmel wird rötlicher und rauschiger und flackert leichter – das Profil verstärkt schwache Farben, so rechnet es
+selbst. Bei Nachtserien unter dunklem Himmel (Sterne, Mondlicht; nicht bei Dämmerung oder blauer Stunde) empfiehlt
+Lapsewerk deshalb den Kamera-Look (Hinweis in Schritt 4 und im Protokoll `hint:`). Sonst steht in Schritt 4
+„(empfohlen)“ beim Profil, mit dem die Keyframes bearbeitet wurden, wenn es installiert ist. Eingestellte Kelvin-Werte und „wie aufgenommen“ gelten mit Profil auf
 dessen Skala, wie in der Raw-Software. Erst an ein paar Bildern
-vergleichen (Probevideo). Lokale Regler wie Klarheit, Dunst entfernen und kräftig angehobene Tiefen wirken
-in LightCraft etwas schwächer als in manchem anderen Programm: wer den Tag plastischer möchte, erhöht sie im
-Keyframe ein wenig. Kräftige Himmel (blaue Stunde, mit Belichtung angehoben) können dabei im
+vergleichen (Probevideo). Regler wie Klarheit und Dunst entfernen wirken in LightCraft etwas schwächer als in manchem
+anderen Programm: wer den Tag plastischer möchte, erhöht sie im Keyframe ein wenig. Angehobene Tiefen aus Keyframes
+eines anderen Raw-Programms reichen seit 0.4.2 so tief wie dort: auch die dunkelsten Stellen (ein Wald unter hellem
+Himmel) werden aufgehellt; das Protokoll sagt es in einer Zeile `shadows:`. Eine Landschaftsmaske „Himmel“ aus solchen
+Keyframes wirkt als Himmel-Maske, die Lapsewerk in jedem Bild neu findet. Andere Teile einer Landschaftsmaske (Berge,
+Pflanzen, Wasser) und Punktfarben in einer Maske gibt es hier nicht; die Zeile `masks:` im Protokoll nennt je Keyframe,
+welche Masken wirken und was wegbleibt. Kräftige Himmel (blaue Stunde, mit Belichtung angehoben) können dabei im
 Blaukanal anschlagen und Zeichnung verlieren; dagegen hilft weniger Sättigung im Keyframe, und wer im Grading
 Reserven braucht, liefert als HDR-EXR (`--frames exr --hdr pq`): dort bleibt der Verlauf über Weiß erhalten.
 
@@ -386,7 +399,7 @@ ausrichten.
 | `--sharpen F` | das fertige Video in seiner Größe nachschärfen (0–2; die App nimmt 0,3) – nur Kanten, an den Nachbarpixeln begrenzt: Rauschen, Himmel und Sterne bleiben ruhig |
 | `--sharpen-night F` | mit `--sharpen`: die Stärke im dunkelsten Bild; dazwischen folgt die Schärfung dem Licht der Szene (Tag bis Nacht: `--sharpen 0.3 --sharpen-night 0.1`, wie die App) |
 | `--lens-vignette` | mit Objektivprofil aus der Datenbank auch die Randabdunklung ausgleichen (sonst nur die Verzeichnung) |
-| `--camera-profile NAME` | alle Bilder mit einem installierten DCP-Farbprofil entwickeln statt mit dem Kamera-Look: der Name wie in der Liste (Groß-/Kleinschreibung egal) oder der Pfad einer `.dcp`-Datei; `camera-look`: der Kamera-Look (auch gegen das Profil eines Projekts bei `--from-project`) |
+| `--camera-profile NAME` | alle Bilder mit einem installierten Farbprofil entwickeln statt mit dem Kamera-Look (ein DCP-Profil oder ein XMP-Profil der Raw-Software, das auf einem DCP-Profil aufbaut): der Name wie in der Liste (Groß-/Kleinschreibung egal) oder der Pfad einer `.dcp`- bzw. Profil-`.xmp`-Datei; `camera-look`: der Kamera-Look (auch gegen das Profil eines Projekts bei `--from-project`) |
 | `--camera-profiles` | die für die Kamera der Serie installierten Farbprofile auflisten und enden, ohne zu rendern: `lapsewerk --camera-profiles ORDNER` (oder `lapsewerk analyze ORDNER --camera-profiles`) |
 | `--skip-first N` / `--skip-last N` | die ersten / letzten N Fotos des Ordners weglassen (Probeaufnahmen); Bildnummern zählen dann ab dem ersten behaltenen Foto. Lapsewerk schlägt das vor („tip: … test shots?“), wenn Fotos am Anfang oder Ende durch eine lange Pause vom Rest getrennt sind; die App bietet in Schritt 1 „Weglassen“ an |
 | `--reference X,Y,B,H` | Deflicker misst nur in diesem Bildteil |
