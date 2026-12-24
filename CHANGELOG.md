@@ -1,5 +1,106 @@
 # Änderungen
 
+## 0.4.3 (24.12.2026)
+
+- **Fremde Fotos in der Serie:** Lagen Fotos einer anderen Aufnahme im Ordner – etwa aus einer anderen Nacht mit
+  denselben Dateinummern –, blitzten sie im Film als fremde Bilder auf. Lapsewerk erkennt sie jetzt beim Öffnen an
+  der Aufnahmezeit, die nicht in den Ablauf der Serie passt (anderer Tag, weit außerhalb, ein Sprung zurück und wieder
+  vor; gemessen am typischen Intervall, sodass Pausen, ein geändertes Intervall, Serien über Mitternacht, nach dem
+  Überlauf der Dateinummern vertauschte Fotos und mehrere ganze Nächte in einem Ordner nicht stören), sowie an einer
+  anderen Kamera oder einem anderen Objektiv – nie an der Belichtung. Die App sagt es in Schritt 1 mit Datum und
+  Dateinamen („3 Fotos passen zeitlich nicht in die Serie (aufgenommen am 12.09.2024)“). Die Kommandozeile nennt sie
+  in der Zeile `foreign photos:` und lässt die zeitlich unpassenden standardmäßig weg (`--skip-foreign on|off|auto`):
+  Ein Export soll keinen Film mit fremden Bildern liefern, das Protokoll nennt jedes ausgelassene Foto, und
+  `--skip-foreign off` holt sie zurück; Fotos, deren Zeit passt und die nur von einer anderen Kamera oder mit einem
+  anderen Objektiv stammen, nennt `auto` nur. Die App macht es genauso, solange in Schritt 1 nichts gewählt ist: Der
+  Hinweis bleibt stehen, *Behalten* holt die Fotos zurück, und Schritt 6 sagt beim Export noch einmal, wie viele
+  fremde Fotos ausgelassen oder behalten sind; App, gespeicherter Befehl und `--from-project` rechnen dieselben
+  Bilder. Ein Projekt aus 0.4.2 oder älter hatte die fremden Fotos im Film, und was es nach Bildnummer festlegt
+  (`--replace-frames`, `--brightness`, automatische Keyframes) zählt mit ihnen: App und `--from-project` behalten
+  sie dort deshalb (`off`) und sagen es, statt die Nummern still auf andere Fotos rutschen zu lassen; *Auslassen* in
+  der App lässt diese Angaben mit ihrem Foto wandern. `lapsewerk import` erkennt die fremden Fotos jetzt ebenso und
+  nimmt die weggelassenen nicht ins Projekt auf (vorher meldete es sie nur als „out of order“). Als fremd gilt
+  höchstens jedes 20. Foto (mindestens 3); weichen mehr ab – etwa 20 Fotos von einem anderen Tag oder mit einem
+  anderen Objektiv –, ist das eher eine zweite Serie: Protokoll und Schritt 1 nennen sie und fragen, ob das gewollt
+  ist, lassen sie aber nie weg. Behaltene fremde Fotos zählen nicht mehr für den Rat `--skip-last`/`--skip-first`
+  (ein Foto aus einer früheren Nacht vor den letzten Bildern ließ diese vorher wie spätere Probeaufnahmen aussehen).
+  Ein ausgelassenes
+  Foto zählt nirgends mit – nicht beim Entflackern, bei den Keyframes, beim Glätten des Weißabgleichs und nicht bei der
+  Filmlänge –, die Originale bleiben unverändert. In einer echten Sternenserie (234 Fotos, drei davon aus einer Nacht
+  vier Monate früher) verschwanden die drei Blitzer: der größte Helligkeitssprung im Film sank von 5,3 auf 1,0 L*,
+  der größte Farbsprung von 17,6 auf 8,5 (b*), das Farbflackern über den ganzen Film von 3,0 auf 1,9 ΔE. In den
+  Vergleichsserien wird nichts als fremd gemeldet; ihre Filme bleiben Bit für Bit gleich. Ein beschädigtes Foto, das
+  `import` als unlesbar ausgelassen hat, meldet ein späterer Lauf nicht mehr als „added since the import“.
+- **Farbflackern glätten:** Stellt die Kamera den Weißabgleich selbst ein und hat jedes Foto eine XMP-Datei mit „Wie
+  aufgenommen“, wurde jedes Bild mit dem Weißabgleich seines Fotos entwickelt – im Film flackerten die Farben. Lapsewerk
+  gleicht Farbtemperatur und Tönung jetzt über etwa zwei Sekunden Film aus (robust gegen einzelne Ausreißer); ein
+  langsamer Wechsel wie ein wärmer werdender Sonnenuntergang bleibt, ein von Hand gesetzter Weißabgleich in einem
+  Keyframe bleibt genau. Standardmäßig an, wirkt aber nur, wenn der Weißabgleich von Bild zu Bild springt; Serien mit
+  festem Weißabgleich bleiben Bit für Bit gleich. Schalter „Farbflackern glätten“ in Schritt 4, auf der Kommandozeile
+  `--wb-smooth on|off|auto`; das Protokoll nennt in der Zeile `white balance:`, wie stark der Weißabgleich vorher und
+  nachher von Bild zu Bild schwankt. Eine XMP-Datei, die nichts außer dem Weißabgleich „Wie aufgenommen“ (oder
+  „Automatisch“) enthält, gilt nicht als bearbeiteter Keyframe: Sie legt weder Look noch Helligkeit fest, „Tag ↔
+  Nacht“, das automatische Aufhellen und der Grundlook bleiben an, und Protokoll und `--verify` schreiben die
+  Farbwechsel dort nicht mehr den Keyframes zu; nur die Glättung zählt sie (der Weißabgleich folgt der Kamera).
+  Lange Bildlisten im Protokoll sind gekürzt (`[1-230] (230 in all)`). Nach dem Umschalten der Glättung sagt das
+  Protokoll „the development changed …, not the keyframes“ statt „keyframes changed“. In einer Testserie mit simuliertem automatischem Weißabgleich sank das gemessene
+  Farbflackern im Film von 2,8 auf 0,10 ΔE – so wenig wie bei derselben Serie mit festem Weißabgleich –, der
+  langsame Farbwechsel blieb (Anfang und Ende auf 0,1 ΔE gleich). Die zwei Sekunden gelten für die Bildrate des
+  Exports: Wird sie in der App nach dem Öffnen umgestellt, rechnet Lapsewerk die Glättung dafür neu; Zwischenbilder
+  (`--tween`) zählen mit, App, Kommandozeile und `--from-project` rechnen gleich. In Schritt 4 steht der Schalter
+  jetzt oben beim Farbprofil (auch bei 1440×900 ohne Scrollen sichtbar), als Schalter wie seine Nachbarn. `--verify` misst das Farbflackern
+  im fertigen Film jetzt mit (Zeile `verified: colour flicker as seen`): die Farbe jedes Bildes, wie man sie aus
+  etwas Abstand sieht (das Bild verkleinert, fast schwarze und ausgebrannte Stellen ausgeblendet), ohne dunkle Bilder
+  hochzurechnen. Eine dunkle, fast farblose Nachtserie zeigte vorher 0,83 ΔE, weil ihr Rauschen hochgerechnet wurde;
+  jetzt 0,37, wie eine unabhängige Messung am selben Film als ProRes 4444 (0,32). Ein HEVC-Film zeigt etwas weniger,
+  weil die Kompression feine Farbschwankungen glättet. Ändert sich die Helligkeit stark (Tag in die Nacht), nennt die
+  Zeile zusätzlich den Wert für das helle, dämmrige und dunkle Drittel des Lichts der Szene (`by the scene's light: …`): Im Gesamtwert bestimmt
+  sonst die Nacht das Ergebnis – in einer echten Sternenserie (Weißabgleich der Kamera, Standardeinstellungen) sank er durch die
+  Glättung nur von 3,46 auf 3,35 ΔE, im hellen Drittel aber von 1,03 auf 0,75; im dunklen Drittel (4,32 → 4,20) schwankt die
+  Farbe der Nacht von Bild zu Bild, das dämmrige blieb bei 0,35.
+- **Anzeige und Protokoll** (die Bilder bleiben Bit für Bit gleich):
+  - Schritt 1 nennt dieselbe Videolänge wie Schritt 6: Die Bilder, die der Export in Zeitlücken einfügt
+    (Feinschliff → *Lücken füllen*), zählen schon vor der Analyse mit (vorher z. B. 9,2 s mit 1 eingefügten Bild in
+    Schritt 1, 9,4 s mit 6 in Schritt 6). Sprünge in der Aufnahmezeit an behaltenen fremden Fotos nennt Schritt 1
+    getrennt von den Lücken („2 Zeitsprünge an fremden Fotos (keine Lücken)“), dort wird nichts eingefügt. Die Hinweise
+    zu fremden Fotos und Probeaufnahmen stehen jetzt rechts unter den Bildern, sodass *Analyse starten* auch bei zwei
+    Hinweisen bei 1440×900 sichtbar bleibt. Ein großer Block von einem anderen Tag zählt nicht mehr zusätzlich als
+    „Probeaufnahmen am Rand“ bzw. für den Rat `--skip-last`. In einem alten Projekt, das die fremden Fotos schon
+    behält, fehlt der überflüssige Knopf *Behalten*.
+  - Alte Projekte: Behält `--skip-foreign off` die fremden Fotos eines Projekts aus 0.4.2, warnt auch die Zeile
+    `foreign photos:`, dass `auto` die Bildnummern des Projekts verschiebt. Ein Projekt, das nur `lapsewerk import`
+    aus 0.4.2 angelegt hat, wird nicht als altes Projekt behandelt: Keyframes und ihre Markierung „automatisch“ stehen
+    in den XMP-Dateien bei ihrem Foto, und der Film soll nicht aufblitzen. Das Protokoll sagt aber, ab
+    welchem Bild die Nummern kleiner sind als in seiner Bildliste. **Wer Skripte mit `--replace-frames` oder
+    `--brightness` aus 0.4.2 weiterverwendet, setzt `--skip-foreign off`**, sonst treffen die Nummern ab dem ersten
+    fremden Foto andere Bilder.
+  - `lapsewerk import` kürzt die Keyframe-Liste wie `render` (`[1-230] (230 in all)`) und sagt, wenn XMP-Dateien
+    nur den Weißabgleich der Kamera enthalten.
+  - Ohne XMP-Dateien nennt das Protokoll den Weißabgleich (`white balance: the first photo's as shot on every frame …
+    fixed, nothing to smooth`).
+  - `colour clip:` rät bei XMP-Dateien nur mit dem Weißabgleich der Kamera zu einem Keyframe mit eigenem (für die
+    Nacht kühlerem) Weißabgleich statt zu weniger Sättigung. `--verify` schreibt den Wert des dunklen Drittels nicht
+    mehr dem Rauschen zu (das ein Mittelwert über das ganze Bild fast wegmittelt): Die Zeile sagt, dass die Farbe dort
+    von Bild zu Bild schwankt, und nennt die auffälligsten Bilder; stammt der Wert vor allem von einzelnen Bildern, die
+    farblich herausspringen, sagt sie das.
+  - `lapsewerk-app --help`: `--snapshot … --export` startet einen echten Export im Format und Ziel des Projekts.
+
+- **HEVC-Filme bitgleich, auch wenn der Mac beschäftigt ist:** Lief beim Export noch anderes (ein zweiter Export, ein
+  großes Programm), kam derselbe Film ab etwa Bild 240 anders heraus: sichtbar nur als anderes Kompressionsrauschen,
+  aber nicht Bit für Bit gleich. Ursache war der Hardware-Encoder des Macs, der seine Vorausschau danach wählt, wie
+  schnell die Bilder ankommen. Lapsewerk gibt sie jetzt fest vor; damit ist der Film gleich, wie viel nebenher läuft
+  (geprüft mit zwei Exporten gleichzeitig auf demselben Ordner und voller CPU-Last). Bei gleicher Einstellung werden
+  die Dateien dadurch je nach Serie etwas anders groß: in den neun Vergleichsfilmen +6 bis +7 % bei einer Stadtserie,
+  +11 % bei einer dunklen Nachtserie, ±0 % bei einer Nacht-zu-Tag-Serie und −2 % bei einer Bergserie; sichtbar ändert
+  sich nichts (die Filme weichen von
+  denen aus 0.4.2 nur im Kompressionsrauschen ab, 47–52 dB). Die berechneten Bilder selbst waren schon vorher gleich;
+  ProRes und Einzelbilder betraf es nicht. HEVC-Filme aus 0.4.3 unterscheiden sich deshalb im Rauschen einmalig von
+  denen aus 0.4.2.
+- **Anleitung:** erklärt, warum die automatische Aufhellung eine Nachtserie mit dem Farb-Look „Schwarzweiß“ oft nicht
+  anhebt: Im Mittel ist das Bild dort schon so hell wie die aufgehellte Farbversion, nur der Himmel wirkt dunkler.
+- **LightCraft-Webversion:** Ihre Hintergrund-Renderer verkleinern jetzt mit demselben Filter wie die Engine
+  (LightCraft-Patch; Lapsewerk selbst betrifft das nicht).
+
 ## 0.4.2 (23.12.2026)
 
 - **Farb-Look der Raw-Software als Farbprofil:** Schritt 4 („Farbprofil“) und `--camera-profile` bieten jetzt auch

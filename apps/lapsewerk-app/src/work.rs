@@ -112,6 +112,12 @@ pub struct Opened {
     pub timing: Option<Timing>,
     /// The DCP camera profiles installed for the series' camera.
     pub camera_profiles: Vec<lapsewerk_develop::camera_profile::FoundProfile>,
+    /// The photos opened: those given without the foreign ones left out.
+    pub files: Vec<PathBuf>,
+    /// The photos that do not belong to the series, left out or not.
+    pub foreign: Vec<lapsewerk_studio::foreign::ForeignPhoto>,
+    /// Photos that differ as foreign ones do but are too many to be stray ones (kept, only said).
+    pub mixed: Vec<lapsewerk_studio::foreign::ForeignPhoto>,
 }
 
 /// How a task ended.

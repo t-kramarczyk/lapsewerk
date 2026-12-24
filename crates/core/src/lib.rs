@@ -7,6 +7,8 @@
 //! - [`deflicker`]: brightness measurement of developed frames and the per-frame correction that removes
 //!   flicker while keeping the slow, intended change of light.
 //! - [`smooth`]: robust smoothing used by the above.
+//! - [`whitebalance`]: the white balance smoothed over the frames (a camera's auto white balance
+//!   flickers in colour).
 //!
 //! Every brightness quantity is in stops (log2), so corrections add up: the exposure of a frame is its
 //! interpolated keyframe exposure, plus its ramp compensation, plus its deflicker correction.
@@ -30,3 +32,4 @@ pub mod smooth;
 pub mod stabilize;
 pub mod temporal;
 pub mod tween;
+pub mod whitebalance;

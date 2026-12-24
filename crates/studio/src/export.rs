@@ -367,7 +367,10 @@ pub fn render(
 
     let mut encoder = Out {
         sink: &mut sink,
-        clip: ColourClip::new(hdr_peak.is_none()),
+        clip: ColourClip::new(hdr_peak.is_none()).with_camera_wb({
+            let keyframes = seq.keyframe_frames();
+            !keyframes.is_empty() && seq.camera_only_keyframes().len() == keyframes.len()
+        }),
         sharpen: args.sharpen,
         // The sharpening along the light: per video frame (in-between frames take their photo's).
         sharpen_by: light
@@ -876,6 +879,11 @@ fn manifest(args: &RenderArgs, plan: &DevelopPlan, offsets: &[f64], n: usize) ->
     for &k in plan.keyframes() {
         text.push_str(&format!(" {k}:{:?}", plan.settings(k, 0.0)));
     }
+    // The white balance smoothed between the keyframes (nothing added where it was not: those
+    // fingerprints stay as they were).
+    if let Some(w) = plan.wb_smoothed() {
+        text.push_str(&format!(" white balance smoothed {:.3}", w.sigma));
+    }
     // The offsets beside the fingerprint, compared with a tolerance (the app and the command line
     // measure the same frames on different threads and agree to about a millionth of a stop).
     let offsets: Vec<String> = offsets.iter().map(|o| format!("{o:.5}")).collect();
@@ -892,6 +900,12 @@ fn manifest(args: &RenderArgs, plan: &DevelopPlan, offsets: &[f64], n: usize) ->
 /// differ (a keyframe by its number and a fingerprint of its settings: changed in LightCraft?).
 fn settings_in_words(args: &RenderArgs, plan: &DevelopPlan, n: usize) -> String {
     let mut lines = args_in_words(args, n);
+    if let Some(w) = plan.wb_smoothed() {
+        lines.push(format!(
+            "white balance: smoothed ({:.1} frames each side)",
+            2.0 * w.sigma
+        ));
+    }
     for &k in plan.keyframes() {
         lines.push(format!(
             "keyframe {}: {}",
@@ -1370,6 +1384,9 @@ const CLIP_GAP: usize = 12;
 /// SDR only: an HDR delivery keeps the range above white.
 struct ColourClip {
     on: bool,
+    /// Every keyframe's sidecar holds only the camera's white balance: no keyframe sets one, so the
+    /// advice is a white balance of their own, not their saturation.
+    camera_wb: bool,
     /// Per frame written by this run: its number in the delivery from 0, then for a colour at its
     /// top and at zero each the share of its pixels and the channel (0 red, 1 green, 2 blue) most
     /// often so.
@@ -1380,8 +1397,15 @@ impl ColourClip {
     fn new(on: bool) -> Self {
         Self {
             on,
+            camera_wb: false,
             shares: Vec::new(),
         }
+    }
+
+    /// [`Self::camera_wb`] set.
+    fn with_camera_wb(mut self, camera_wb: bool) -> Self {
+        self.camera_wb = camera_wb;
+        self
     }
 
     /// The counts kept beside a frame sequence ([`COLOUR_FILE`], one frame a line), so a resume's
@@ -1575,14 +1599,29 @@ impl ColourClip {
         }
         parts.sort_by_key(|p| p.0);
         let dark = parts.iter().any(|p| p.1.contains(" at zero"));
+        // Sidecars holding only the camera's white balance: the camera's choice tints it (a night
+        // under town lights goes olive), and editing their saturation would make them edited
+        // keyframes; a white balance of their own is what helps.
+        let advice = if self.camera_wb {
+            "the sidecars hold only the camera's white balance, which tints it there (a night under town lights turns yellow or olive): a keyframe there with a white balance of its own (cooler for a night) helps"
+                .to_owned()
+        } else {
+            format!(
+                "lower the saturation of the keyframes around them{}",
+                if dark {
+                    " (for a colour at zero: lift their shadows or blacks)"
+                } else {
+                    ""
+                }
+            )
+        };
         (!parts.is_empty()).then(|| {
             format!(
-                "colour clip:   in {} frame(s) a colour stops at its limit over more than {:.0} % of the picture (a channel at zero: {:.0} %), roughly: {}; counted in the delivered frames at their size, white and black left out (a channel at zero only in a visible dark shade, not in a bright colour), so a scope counting every pixel at a channel's limit finds longer stretches; a saturated colour (mostly a sky) loses its shading there: lower the saturation of the keyframes around them{}, or deliver HDR (--hdr pq) to grade it",
+                "colour clip:   in {} frame(s) a colour stops at its limit over more than {:.0} % of the picture (a channel at zero: {:.0} %), roughly: {}; counted in the delivered frames at their size, white and black left out (a channel at zero only in a visible dark shade, not in a bright colour), so a scope counting every pixel at a channel's limit finds longer stretches; a saturated colour (mostly a sky) loses its shading there: {advice}, or deliver HDR (--hdr pq) to grade it",
                 spanned.len(),
                 CLIP_SHARE * 100.0,
                 ZERO_SHARE * 100.0,
                 parts.into_iter().map(|p| p.1).collect::<Vec<_>>().join(", "),
-                if dark { " (for a colour at zero: lift their shadows or blacks)" } else { "" }
             )
         })
     }
@@ -2124,6 +2163,16 @@ mod tests {
             d.contains("frames 1–2 (blue at zero, up to 30 % in frame 1)")
                 && d.contains("lift their shadows"),
             "{d}"
+        );
+        // Sidecars holding only the camera's white balance: a white balance of their own is the advice.
+        let mut camera = ColourClip::new(true).with_camera_wb(true);
+        camera.add(0, &frame(30, [9_000u16, 6_000, 0]));
+        let c = camera.words().unwrap_or_default();
+        assert!(
+            c.contains("white balance of its own")
+                && !c.contains("saturation of the keyframes")
+                && !c.contains("lift their"),
+            "{c}"
         );
         let mut hdr = ColourClip::new(false);
         hdr.add(0, &frame(90, blue));

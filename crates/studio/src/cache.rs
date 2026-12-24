@@ -306,7 +306,8 @@ pub fn analyse_cached(
         } else {
             "analysis:      as measured before (the photos and keyframes are unchanged)"
         });
-        // What a fresh analysis says of the keyframes, said here too.
+        // What a fresh analysis says, said here too.
+        crate::note_exif_steps(seq, rep);
         crate::note_keyframe_brightness(&a.edits, rep);
         crate::use_steady_hs_ranges(seq, plan, &a, rep);
         return Ok(a);
@@ -400,6 +401,25 @@ pub fn analyse_cached(
                     last + 1
                 )
             };
+            // The keyframes' sidecars all as they were, the photos too: what changed is how they develop
+            // (the white balance smoothing switched, the lens vignetting), said as what it is.
+            if count > 0
+                && !profile_changed
+                && photos_again.is_none_or(|p| p == 0)
+                && same_sidecars(cached.as_ref(), &sidecars)
+            {
+                let how = "analysis:      the development changed since the last analysis, not the keyframes (white balance smoothing --wb-smooth, or the lens vignetting)";
+                line = if count == seq.len() {
+                    format!("{how}: all {count} frames measured again")
+                } else {
+                    format!(
+                        "{how}: {count} of {} frames measured again ({}-{}), the others kept",
+                        seq.len(),
+                        first + 1,
+                        last + 1
+                    )
+                };
+            }
             // Another camera profile (and the keyframes as they were): said as what it is.
             if profile_changed && which.is_empty() && photos_again.is_none_or(|p| p == 0) {
                 line = if count == 0 {
@@ -526,6 +546,18 @@ fn sidecar_prints(seq: &Sequence, plan: &DevelopPlan) -> Vec<(usize, String)> {
 
 /// The keyframes whose sidecar changed since the analysis `cached` (new ones too), leaving out
 /// the automatic ones that only followed (their new sidecar noted in the project file).
+/// Whether the analysis kept noted exactly the keyframes' sidecars `now` holds (the same frames, unchanged).
+fn same_sidecars(cached: Option<&Value>, now: &[(usize, String)]) -> bool {
+    let Some(before) = cached.and_then(|v| v.get("sidecars")).and_then(Value::as_array) else {
+        return false;
+    };
+    before.len() == now.len()
+        && before.iter().zip(now).all(|(e, (f, p))| {
+            e.get(0).and_then(Value::as_u64) == u64::try_from(*f).ok()
+                && e.get(1).and_then(Value::as_str) == Some(p.as_str())
+        })
+}
+
 fn changed_keyframes(cached: Option<&Value>, now: &[(usize, String)], folder: &Path) -> Vec<usize> {
     let Some(before) = cached.and_then(|v| v.get("sidecars")).and_then(Value::as_array) else {
         return Vec::new();
@@ -735,11 +767,15 @@ pub fn edited_keyframes_in(seq: &Sequence, folder: &Path) -> Vec<usize> {
         _ => Vec::new(),
     };
     with_marked(seq, &mut untouched);
-    // A sidecar nothing can read (damaged, or another program's) edits nothing.
+    // A sidecar nothing can read (damaged, or another program's) edits nothing, nor one holding only
+    // the camera's white balance ("as shot", as raw editors write it for a photo nobody edited).
     let unreadable = seq.unreadable_sidecars();
+    let camera_only = seq.camera_only_keyframes();
     seq.keyframe_frames()
         .into_iter()
-        .filter(|f| !untouched.iter().any(|(u, _)| u == f) && !unreadable.contains(f))
+        .filter(|f| {
+            !untouched.iter().any(|(u, _)| u == f) && !unreadable.contains(f) && !camera_only.contains(f)
+        })
         .collect()
 }
 
@@ -1135,6 +1171,7 @@ fn from_json(v: &Value) -> Option<Analysis> {
             })
             .collect::<Option<Vec<_>>>()?,
         perceived: opt_list(s, "perceived")?,
+        colour: Vec::new(),
         tiles: s
             .get("tiles")?
             .as_array()?
@@ -1506,6 +1543,83 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_analysis_says_the_same_lines_and_a_changed_development_is_no_keyframe_change() {
+        struct Lines(std::sync::Mutex<Vec<String>>);
+        impl crate::Reporter for Lines {
+            fn progress(&self, _: crate::Step, _: usize, _: usize) {}
+            fn note(&self, line: &str) {
+                self.0.lock().unwrap().push(line.to_owned());
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("lapsewerk-studio-same-lines-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths: Vec<std::path::PathBuf> = (0..8)
+            .map(|i| {
+                let p = dir.join(format!("f{i:03}.jpg"));
+                let mut bytes = include_bytes!("../../develop/tests/data/frame.jpg").to_vec();
+                bytes.extend_from_slice(format!("frame {i}").as_bytes());
+                std::fs::write(&p, bytes).unwrap();
+                p
+            })
+            .collect();
+        let mut seq = Sequence::open(&paths).unwrap();
+        let opts = crate::MeasureSettings {
+            edge: 64,
+            jobs: 1,
+            ..Default::default()
+        };
+        let plan = seq
+            .plan(lapsewerk_core::keyframes::Interpolation::Linear)
+            .unwrap();
+        let steps = |rep: &Lines| {
+            rep.0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|l| l.starts_with("exposure steps:"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let fresh = Lines(std::sync::Mutex::new(Vec::new()));
+        analyse_cached(&mut seq, &plan, &opts, &fresh, &dir).unwrap();
+        let kept = Lines(std::sync::Mutex::new(Vec::new()));
+        analyse_cached(&mut seq, &plan, &opts, &kept, &dir).unwrap();
+        assert!(
+            kept.0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.contains("as measured before"))
+        );
+        assert!(!steps(&fresh).is_empty());
+        assert_eq!(steps(&fresh), steps(&kept), "{:?}", kept.0.lock().unwrap());
+        // Three frames developed otherwise (as the white balance smoothing switched does), no sidecar
+        // changed: said as a change of the development, not of the keyframes.
+        let path = dir.join(FILE);
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        v["key"] = json!("another");
+        for i in 2..5 {
+            v["frames"][i] = json!("developed otherwise");
+        }
+        std::fs::write(&path, v.to_string()).unwrap();
+        let again = Lines(std::sync::Mutex::new(Vec::new()));
+        analyse_cached(&mut seq, &plan, &opts, &again, &dir).unwrap();
+        let lines = again.0.lock().unwrap().clone();
+        assert!(
+            lines.iter().any(|l| l.starts_with(
+                "analysis:      the development changed since the last analysis, not the keyframes"
+            ) && l.ends_with("3 of 8 frames measured again (3-5), the others kept")),
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("keyframes changed")),
+            "{lines:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_keyframe_changed_outside_measures_only_its_frames_again() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct Count(AtomicUsize, std::sync::Mutex<Vec<String>>);
@@ -1696,6 +1810,7 @@ mod tests {
                 sizes: vec![Some((900, 600)), None],
                 clipped: vec![Some(0.25), None],
                 ranges: vec![Some(FrameRange { lo: -5.5, hi: 2.25 }), None],
+                colour: Vec::new(),
                 time: Duration::from_secs(3),
             },
             compensated: vec![Some(-1.5), None],

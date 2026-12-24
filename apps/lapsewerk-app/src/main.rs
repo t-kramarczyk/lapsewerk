@@ -7,6 +7,7 @@
 //!  [--demo-edit] [--with-help] [--advanced] [--queue]`
 //! opens `FOLDER`, works on to step `N` as if clicked through, waits until all work is done and
 //! draws the UI with LightCraft's CPU renderer (`--after S`: after S seconds, work still running).
+//! `--export` starts a real export there, as the button does (the project's format and target).
 
 mod app;
 mod curve;
@@ -149,7 +150,9 @@ const USAGE: &str = "usage:
                 [--mode play|compare|frames] [--export] [--verify] [--measure] [--proof] [--copy]
                 [--brush] [--demo-edit]
                 [--with-help] [--advanced] [--queue]
-                                a picture of the app without a screen (for docs and tests)
+                                a picture of the app without a screen (for docs and tests);
+                                --export (with --step 6) really exports, as the button does: the
+                                project's format and target (a 4K movie takes minutes and room)
   lapsewerk-app --version | --help
 the command line (render, analyze, import, calibrate) is `lapsewerk`; `lapsewerk --help`";
 

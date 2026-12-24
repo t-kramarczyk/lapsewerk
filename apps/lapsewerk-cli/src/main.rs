@@ -92,7 +92,7 @@ const CAMERA_LOOK: &str = "camera-look";
 
 const USAGE: &str = "\
 usage:
-  lapsewerk import  <folder>   (frames, timing, exposure steps → <folder>/lapsewerk.json)
+  lapsewerk import  <folder> [--skip-foreign on|off|auto]   (frames, timing, exposure steps → <folder>/lapsewerk.json)
   lapsewerk analyze <folder> [--csv FILE] [--write-keyframes] [OPTIONS]
   lapsewerk bench   <folder> [--frames N] [--size WxH]   (where render time goes)
   lapsewerk calibrate <folder>… [--out DIR]   (a colour profile of your camera from many of your raw
@@ -102,7 +102,7 @@ usage:
   lapsewerk --camera-profiles <folder>   (the camera profiles installed for the folder's camera)
   lapsewerk render  <folder> --from-project [OPTIONS]   (exactly as set in the app; options given win)
   lapsewerk render  <folder> --out FILE.mov [--size WxH] [--position X,Y] [--move-from X,Y,ZOOM] [--move-to X,Y,ZOOM] [--fps 25] [--codec prores422hq|prores422|prores4444|hevc]
-                    [--bitrate BPS] [--transfer srgb|rec709] [--hdr pq|hlg] [--hdr-peak EV] [--deflicker N] [--passes 1|2] [--verify] [--regional 6x4] [--denoise R] [--blend N] [--tween N] [--stabilize] [--dust] [--light-pollution F] [--reduce-stars F] [--star-trails N] [--sky X,Y,W,H] [--replace-outliers] [--fill-gaps] [--keep-light F] [--auto-brightness] [--base-look] [--render-jobs N] [--overwrite] [--sequence] [--frames tiff|dpx|exr] [--name NAME] [--timecode HH:MM:SS:FF] [--movie] [--resume] [--fit-orientation] [--sharpen F] [--subpixel] [--replace-frames N,N] [OPTIONS]
+                    [--bitrate BPS] [--transfer srgb|rec709] [--hdr pq|hlg] [--hdr-peak EV] [--deflicker N] [--passes 1|2] [--verify] [--regional 6x4] [--denoise R] [--blend N] [--tween N] [--stabilize] [--dust] [--light-pollution F] [--reduce-stars F] [--star-trails N] [--sky X,Y,W,H] [--replace-outliers] [--fill-gaps] [--keep-light F] [--wb-smooth on|off|auto] [--skip-foreign on|off|auto] [--auto-brightness] [--base-look] [--render-jobs N] [--overwrite] [--sequence] [--frames tiff|dpx|exr] [--name NAME] [--timecode HH:MM:SS:FF] [--movie] [--resume] [--fit-orientation] [--sharpen F] [--subpixel] [--replace-frames N,N] [OPTIONS]
 analyze:
   --write-keyframes    make the suggested keyframes: an XMP sidecar, to edit in LightCraft, beside
                        each suggested frame that has none (existing sidecars are never changed)
@@ -115,6 +115,19 @@ options:
   --skip-first N       leave out the folder's first N photos (test shots before the series);
                        frame numbers then count from the first photo kept
   --skip-last N        leave out the folder's last N photos
+  --skip-foreign on|off|auto  photos that do not belong to the series: taken at another time than
+                       the rest (another day; files of another shoot with the same numbers), or
+                       with another camera or lens; read from their EXIF, exposure never counts.
+                       auto (default): those whose time does not fit are left out and named (they
+                       would flash up in the video), those only with another camera or lens are
+                       named and kept; on: every one found left out; off: all kept, named. A photo
+                       left out counts nowhere (deflicker, keyframes, white balance, the video's
+                       length); frame numbers count without it. The originals are never touched.
+                       Only a few count as foreign (at most 1 in 20 of the photos, at least 3):
+                       more that differ (a block of another day, another lens) are a second
+                       series, named and always kept. --from-project with a project saved before
+                       0.4.3 keeps them (off), as its video had them and its frame numbers count so;
+                       a script from 0.4.2 with --replace-frames or --brightness needs off too
   --lens-vignette      with a lens profile from the lens database: even the corners' vignetting too
                        (by default only the distortion is corrected)
   --camera-profile P   develop every frame with a DCP camera profile instead of the camera look (the
@@ -202,6 +215,11 @@ render:
   --keep-light F       day to night: keep this fraction (0-1) of the scene's real change of light
                        (0: as bright throughout, 1: night as dark as it was; 0.1 is the app's;
                        left out: as bright as the camera exposed, its steps smoothed)
+  --wb-smooth on|off|auto  colour flicker: a camera on auto white balance sets each photo's white a
+                       little differently; this smooths temperature and tint over about 2 s of
+                       video (a slow change, a sunset growing warmer, stays; a white balance set by
+                       hand on a keyframe is kept exactly). auto (default): when the white balance
+                       changes from frame to frame
   --stabilize          remove camera shake (renders 4 % larger and crops against the shake)
   --dust               remove sensor dust: soft dark spots in the same place in every frame, found
                        where the scene is smooth (sky, mist, still water)
@@ -241,6 +259,10 @@ struct Args {
     skip: (usize, usize),
     /// A lens database's profile corrects the vignetting too (`--lens-vignette`).
     lens_vignette: bool,
+    /// How the white balance is smoothed over the frames (`--wb-smooth`).
+    wb_smooth: lapsewerk_studio::WbSmooth,
+    /// Whether photos that do not belong to the series are left out (`--skip-foreign`).
+    skip_foreign: lapsewerk_studio::SkipForeign,
     /// `--camera-profile`: a profile's name or a `.dcp` file as given, the file once resolved
     /// ([`camera_profile_chosen`]).
     camera_profile: Option<String>,
@@ -529,6 +551,32 @@ fn from_project(args: Vec<String>) -> Result<Vec<String>, String> {
             return Err(project_profile_missing(&p, &folder));
         }
     }
+    // Photos that do not belong to the series: as the project chose (a project whose command names
+    // none, saved while there were none, has the choice in its settings); one saved before Lapsewerk
+    // 0.4.3 knew none, so its video had them and its frame numbers count with them: kept.
+    if !kept.iter().any(|a| a == "--skip-foreign") {
+        let (how, old) = lapsewerk_studio::foreign::project_choice(project.app.as_ref());
+        let found: Vec<String> = if old {
+            lapsewerk_studio::frame_files(here)
+                .map(|f| lapsewerk_studio::foreign::find(&f.files))
+                .unwrap_or_default()
+                .iter()
+                .map(lapsewerk_studio::foreign::ForeignPhoto::name)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let given_how = args
+            .windows(2)
+            .find(|w| w.first().is_some_and(|a| a == "--skip-foreign"))
+            .and_then(|w| w.get(1))
+            .and_then(|v| lapsewerk_studio::SkipForeign::parse(v));
+        let (add, say) = old_project_foreign(how, old, &found, given_how);
+        if let Some(s) = say {
+            eprintln!("lapsewerk: {s}");
+        }
+        kept.extend(add);
+    }
     let mut out = vec!["render".to_owned(), folder.clone()];
     out.extend(kept);
     out.extend(
@@ -586,6 +634,52 @@ fn from_project(args: Vec<String>) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// For `--from-project` whose saved command names no `--skip-foreign`: what to add to it, and what to say.
+/// `how` and `old` as [`lapsewerk_studio::foreign::project_choice`] reads the project, `found` the foreign
+/// photos in the folder (looked for in an old project only), `given` the choice given on the command line.
+fn old_project_foreign(
+    how: lapsewerk_studio::SkipForeign,
+    old: bool,
+    found: &[String],
+    given: Option<lapsewerk_studio::SkipForeign>,
+) -> (Vec<String>, Option<String>) {
+    use lapsewerk_studio::SkipForeign;
+    let names = || {
+        let shown: Vec<&str> = found.iter().take(5).map(String::as_str).collect();
+        let more = found.len().saturating_sub(shown.len());
+        if more > 0 {
+            format!("{} and {more} more", shown.join(", "))
+        } else {
+            shown.join(", ")
+        }
+    };
+    match (old, given) {
+        // A project from before 0.4.3 with foreign photos: kept as in its video, unless asked otherwise.
+        (true, None) if !found.is_empty() => (
+            vec!["--skip-foreign".to_owned(), "off".to_owned()],
+            Some(format!(
+                "the project holds {} photo(s) that do not belong to the series ({}) and was saved before Lapsewerk 0.4.3: kept, as in its video (--skip-foreign off); --skip-foreign on leaves them out, but then the frame numbers the project sets (--replace-frames, --brightness, keyframes left automatic) shift to other photos: better leave them out in the app, which moves those along",
+                found.len(),
+                names()
+            )),
+        ),
+        (true, Some(g)) if !found.is_empty() && g != SkipForeign::Off => (
+            Vec::new(),
+            Some(format!(
+                "the project was saved before Lapsewerk 0.4.3 with {} photo(s) that do not belong to the series in it ({}): with them left out (--skip-foreign {}), the frame numbers it sets (--replace-frames, --brightness, keyframes left automatic) point to later photos; the app moves them along when it leaves them out",
+                found.len(),
+                names(),
+                g.word()
+            )),
+        ),
+        // Saved by this version (the command names none while there were none): its settings' choice.
+        (false, None) if how != SkipForeign::Auto => {
+            (vec!["--skip-foreign".to_owned(), how.word().to_owned()], None)
+        }
+        _ => (Vec::new(), None),
+    }
+}
+
 fn parse(args: &[String], render: bool) -> Result<Args, String> {
     let mut folder = None;
     let mut csv = None;
@@ -593,6 +687,8 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
     let mut look = Some(0);
     let mut skip = (0_usize, 0_usize);
     let mut lens_vignette = false;
+    let mut wb_smooth = lapsewerk_studio::WbSmooth::Auto;
+    let mut skip_foreign = lapsewerk_studio::SkipForeign::Auto;
     let mut camera_profile = None;
     let mut list_camera_profiles = false;
     let mut hot_pixels = true;
@@ -669,6 +765,14 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
             }
             "--per-frame-look" => look = None,
             "--lens-vignette" => lens_vignette = true,
+            "--wb-smooth" => {
+                wb_smooth = lapsewerk_studio::WbSmooth::parse(value("--wb-smooth")?)
+                    .ok_or("--wb-smooth expects on, off or auto")?;
+            }
+            "--skip-foreign" => {
+                skip_foreign = lapsewerk_studio::SkipForeign::parse(value("--skip-foreign")?)
+                    .ok_or("--skip-foreign expects on, off or auto")?;
+            }
             "--camera-profile" => camera_profile = Some(value("--camera-profile")?.clone()),
             "--camera-profiles" => list_camera_profiles = true,
             "--skip-first" => {
@@ -1251,6 +1355,8 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
         frame_name,
         skip,
         lens_vignette,
+        wb_smooth,
+        skip_foreign,
         camera_profile,
         list_camera_profiles,
         camera_look_asked: false,
@@ -1554,11 +1660,43 @@ fn plain_path(p: &Path) -> PathBuf {
 
 fn import(args: &[String]) -> Result<(), String> {
     use lapsewerk_develop::project::Project;
-    let folder = match args {
-        [f] if !f.starts_with('-') => PathBuf::from(f),
+    let (folder, given) = match args {
+        [f] if !f.starts_with('-') => (PathBuf::from(f), None),
+        [f, o, v] | [o, v, f] if !f.starts_with('-') && o == "--skip-foreign" => (
+            PathBuf::from(f),
+            Some(lapsewerk_studio::SkipForeign::parse(v).ok_or("--skip-foreign expects on, off or auto")?),
+        ),
         _ => return Err(format!("import expects one folder\n{USAGE}")),
     };
     let files = frame_files(&folder)?;
+    // Photos that do not belong to the series, as render and the app take them: by the project's
+    // choice (kept in one from before Lapsewerk 0.4.3), else left out when their time does not fit.
+    let before = Project::load(&folder).ok().flatten();
+    let (how, old) = lapsewerk_studio::foreign::project_choice(before.as_ref().and_then(|p| p.app.as_ref()));
+    let how = given.unwrap_or(how);
+    let (foreign, mixed) = lapsewerk_studio::foreign::find_all(&files);
+    for line in lapsewerk_studio::foreign::words(&foreign, how, old)
+        .into_iter()
+        .chain(lapsewerk_studio::foreign::mixed_words(&mixed, files.len()))
+        .chain(lapsewerk_studio::foreign::imported_with(
+            before.as_ref(),
+            &foreign,
+            how,
+        ))
+    {
+        println!("{line}");
+    }
+    let foreign_names: Vec<String> = foreign
+        .iter()
+        .map(lapsewerk_studio::foreign::ForeignPhoto::name)
+        .collect();
+    let files = lapsewerk_studio::foreign::without(&files, &foreign, how);
+    if files.len() < 2 {
+        return Err(
+            "fewer than 2 photos are left once the foreign ones are left out (--skip-foreign off keeps them)"
+                .into(),
+        );
+    }
     eprintln!("lapsewerk: reading {} frames …", files.len());
     let seq = Sequence::open(&files).map_err(|e| e.to_string())?;
     if !seq.skipped().is_empty() {
@@ -1620,14 +1758,27 @@ fn import(args: &[String]) -> Result<(), String> {
     let keys: Vec<usize> = (0..n)
         .filter(|&i| project.frames.get(i).is_some_and(|f| f.keyframe))
         .collect();
+    // As render says them: a long list cut short, sidecars holding only the camera's white balance
+    // said for what they are (they set no look).
     println!(
-        "keyframes:     frame(s) {:?} (from 1)",
-        keys.iter().map(|k| k + 1).collect::<Vec<_>>()
+        "keyframes:     frame(s) {} (from 1)",
+        lapsewerk_studio::frames_said(&keys)
     );
+    let camera_only = seq.camera_only_keyframes();
+    if !camera_only.is_empty() {
+        println!("{}", camera_only_words(camera_only.len()));
+    }
     if let Some(old) = previous {
         let mut c = old.changes(&files);
         let skipped = app_skipped(&old, &folder);
-        c.added.retain(|n| !skipped.contains(n));
+        let damaged: Vec<String> = seq
+            .skipped()
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        c.added
+            .retain(|n| !skipped.contains(n) && !foreign_names.contains(n) && !damaged.contains(n));
+        c.removed.retain(|n| !foreign_names.contains(n));
         if !c.is_empty() {
             println!(
                 "since the last import: {} added, {} removed",
@@ -1639,6 +1790,13 @@ fn import(args: &[String]) -> Result<(), String> {
     let path = project.save(&folder).map_err(|e| e.to_string())?;
     println!("project:       {}", path.display());
     Ok(())
+}
+
+/// The log's line for `n` sidecars holding only the camera's white balance (as `render` and `import` say it).
+fn camera_only_words(n: usize) -> String {
+    format!(
+        "keyframes:     {n} sidecar(s) hold only the camera's white balance (\"as shot\"/\"auto\"): not edited, they set no look or brightness; only the white balance follows the camera there"
+    )
 }
 
 /// The folder's photos the app leaves out as test shots (its `skip`), by name: not "added since
@@ -1666,8 +1824,9 @@ fn app_skipped(project: &lapsewerk_develop::project::Project, folder: &Path) -> 
         .collect()
 }
 
-/// Says when the folder's frames differ from its project (frames added or removed since the import).
-fn check_project(folder: &Path, files: &[PathBuf]) {
+/// Says when the folder's frames differ from its project (frames added or removed since the import);
+/// `foreign` (photos that do not belong to the series, left out or not) are neither.
+fn check_project(folder: &Path, files: &[PathBuf], foreign: &[String]) {
     let list = |v: &[String]| {
         let shown: Vec<&str> = v.iter().take(5).map(String::as_str).collect();
         let more = v.len().saturating_sub(shown.len());
@@ -1681,7 +1840,8 @@ fn check_project(folder: &Path, files: &[PathBuf]) {
         Ok(Some(p)) => {
             let mut c = p.changes(files);
             let skipped = app_skipped(&p, folder);
-            c.added.retain(|n| !skipped.contains(n));
+            c.added.retain(|n| !skipped.contains(n) && !foreign.contains(n));
+            c.removed.retain(|n| !foreign.contains(n));
             if !c.added.is_empty() {
                 eprintln!(
                     "lapsewerk: not in the project (added since the import): {}",
@@ -1760,6 +1920,40 @@ fn run(args: &Args) -> Result<(), String> {
     let console = Console::default();
     let started = Instant::now();
     let files = skip_files(frame_files(&args.folder)?, args.skip)?;
+    // Photos that do not belong to the series (another shoot's, with the same numbers): left out
+    // before anything is opened or measured, so they count nowhere, as --skip-foreign says.
+    let (foreign, mixed) = lapsewerk_studio::foreign::find_all(&files);
+    // The project there: one from before Lapsewerk 0.4.3 counts its frame numbers with the foreign photos.
+    let project = if foreign.is_empty() {
+        None
+    } else {
+        lapsewerk_develop::project::Project::load(&args.folder)
+            .ok()
+            .flatten()
+    };
+    let (_, old) = lapsewerk_studio::foreign::project_choice(project.as_ref().and_then(|p| p.app.as_ref()));
+    for line in lapsewerk_studio::foreign::words(&foreign, args.skip_foreign, old)
+        .into_iter()
+        .chain(lapsewerk_studio::foreign::mixed_words(&mixed, files.len()))
+        .chain(lapsewerk_studio::foreign::imported_with(
+            project.as_ref(),
+            &foreign,
+            args.skip_foreign,
+        ))
+    {
+        println!("{line}");
+    }
+    let files = lapsewerk_studio::foreign::without(&files, &foreign, args.skip_foreign);
+    if files.len() < 2 {
+        return Err(
+            "fewer than 2 photos are left once the foreign ones are left out (--skip-foreign off keeps them)"
+                .into(),
+        );
+    }
+    let foreign_names: Vec<String> = foreign
+        .iter()
+        .map(lapsewerk_studio::foreign::ForeignPhoto::name)
+        .collect();
     // The app leaves test shots out and this render was not told so: said, as the frames then
     // count from another photo than the app's.
     if args.skip == (0, 0)
@@ -1874,6 +2068,7 @@ fn run(args: &Args) -> Result<(), String> {
         lens_vignette: args.lens_vignette,
         camera_profile: args.camera_profile.as_ref().map(PathBuf::from),
         camera_look_asked: args.camera_look_asked,
+        wb_smooth: (args.wb_smooth, wb_rate(args)),
     };
     let (mut seq, mut plan) = lapsewerk_studio::open(&files, &open, &console)?;
     // The profile the keyframes were edited with (in their sidecars), when another one develops.
@@ -1912,13 +2107,15 @@ fn run(args: &Args) -> Result<(), String> {
             .plan(lapsewerk_core::keyframes::Interpolation::Smooth)
             .map_err(|e| e.to_string())?;
     }
-    // Against the project: the photos read (damaged ones left out are not "added").
+    // Against the project: the photos read (damaged ones left out are not "added"), by name (the
+    // sequence holds them by their full path, the folder may be given another way).
+    let damaged: Vec<&std::ffi::OsStr> = seq.skipped().iter().filter_map(|p| p.file_name()).collect();
     let readable: Vec<PathBuf> = files
         .iter()
-        .filter(|f| !seq.skipped().contains(f))
+        .filter(|f| f.file_name().is_none_or(|n| !damaged.contains(&n)))
         .cloned()
         .collect();
-    check_project(&args.folder, &readable);
+    check_project(&args.folder, &readable, &foreign_names);
     // Which keyframes are automatic is kept in lapsewerk.json and marked in their sidecars: with
     // neither (keyframes made elsewhere) all count as edited, and none follows the others; said.
     let keyframes_there = seq.keyframe_frames().len();
@@ -1931,9 +2128,15 @@ fn run(args: &Args) -> Result<(), String> {
             .keyframe_frames()
             .into_iter()
             .any(|f| seq.automatic_mark(f).is_some());
-    if keyframes_there > 1 && !marked {
+    // Sidecars holding only the camera's white balance (as shot) edit nothing: they set no look.
+    let camera_only = seq.camera_only_keyframes();
+    if !camera_only.is_empty() {
+        println!("{}", camera_only_words(camera_only.len()));
+    }
+    let counted = keyframes_there.saturating_sub(camera_only.len());
+    if counted > 1 && !marked {
         println!(
-            "keyframes:     {keyframes_there} keyframes count as edited (no lapsewerk.json here says which were made automatically): none follows the others; the app's \"automatic again\" marks one so"
+            "keyframes:     {counted} keyframes count as edited (no lapsewerk.json here says which were made automatically): none follows the others; the app's \"automatic again\" marks one so"
         );
     }
     let other_editor = seq.other_editor_beside();
@@ -1980,7 +2183,24 @@ fn run(args: &Args) -> Result<(), String> {
         } else {
             println!("out of order:  {:?}", t.out_of_order);
         }
-        let stray = sequence::stray_ends(seq.frames(), &t);
+        // Foreign photos kept in the series say nothing of its start or end (a photo of another day
+        // before the last ones would make those look taken long after the rest); nor does a block too
+        // large to be stray photos, said above as such (not again as test shots).
+        let kept_foreign: Vec<usize> = seq
+            .frames()
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| {
+                f.path.file_name().is_some_and(|n| {
+                    foreign
+                        .iter()
+                        .chain(mixed.iter())
+                        .any(|p| p.path.file_name() == Some(n))
+                })
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let stray = sequence::stray_ends_besides(seq.frames(), &kept_foreign);
         if stray.lead > 0 {
             println!(
                 "tip:           frame(s) 1-{} were taken {} before the rest (test shots?): --skip-first {} leaves them out",
@@ -2001,8 +2221,8 @@ fn run(args: &Args) -> Result<(), String> {
         println!("frames:        {n} (no capture times)");
     }
     println!(
-        "keyframes:     frame(s) {:?} (from 1)",
-        plan.keyframes().iter().map(|k| k + 1).collect::<Vec<_>>()
+        "keyframes:     frame(s) {} (from 1)",
+        lapsewerk_studio::frames_said(plan.keyframes())
     );
 
     let measure = MeasureSettings {
@@ -2080,8 +2300,8 @@ fn run(args: &Args) -> Result<(), String> {
     let edited = lapsewerk_studio::cache::edited_keyframes_in(&seq, &args.folder);
     let edit_words = if edited.len() >= 2 {
         format!(
-            "your edited keyframes {:?} (from 1) set the look{}",
-            edited.iter().map(|f| f + 1).collect::<Vec<_>>(),
+            "your edited keyframes {} (from 1) set the look{}",
+            lapsewerk_studio::frames_said(&edited),
             {
                 // Only places not keyframes already.
                 let more: Vec<usize> = to_edit
@@ -2162,8 +2382,8 @@ fn run(args: &Args) -> Result<(), String> {
             let edited = lapsewerk_studio::cache::edited_keyframes_in(&seq, &args.folder);
             if !edited.is_empty() {
                 println!(
-                    "base look:     left out: keyframe(s) {:?} (from 1) are edited (here, in LightCraft or another raw editor), their look is used as it is",
-                    edited.iter().map(|f| f + 1).collect::<Vec<_>>()
+                    "base look:     left out: keyframe(s) {} (from 1) are edited (here, in LightCraft or another raw editor), their look is used as it is",
+                    lapsewerk_studio::frames_said(&edited)
                 );
                 r.base_look = false;
             } else {
@@ -2503,9 +2723,136 @@ fn csv_field(s: &str) -> String {
     }
 }
 
+/// The white balance smoothing reaches over about two seconds of the video: its photos a second
+/// (the frame rate over each photo's frames, in-between frames counted), as the app works it out
+/// from the same `--fps` and `--tween`; 25 without a render (`analyze`).
+fn wb_rate(args: &Args) -> f64 {
+    args.render.as_ref().map_or(25.0, |r| {
+        f64::from(r.video.fps_num) / f64::from(r.video.fps_den.max(1)) / (r.tween + 1) as f64
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_white_balance_smoothing_follows_the_frame_rate_given() {
+        let dir = std::env::temp_dir().join(format!("lapsewerk-wb-rate-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let folder = dir.to_string_lossy().into_owned();
+        let rate = |extra: &[&str]| {
+            let args: Vec<String> = [folder.as_str(), "--out", "x.mov"]
+                .iter()
+                .chain(extra)
+                .map(|s| (*s).to_owned())
+                .collect();
+            wb_rate(&parse(&args, true).unwrap())
+        };
+        assert!((rate(&[]) - 25.0).abs() < 1e-9);
+        assert!((rate(&["--fps", "50"]) - 50.0).abs() < 1e-9);
+        assert!((rate(&["--fps", "30000/1001"]) - 30_000.0 / 1001.0).abs() < 1e-9);
+        // An in-between frame after each photo: half the photos a second.
+        assert!((rate(&["--fps", "50", "--tween", "1"]) - 25.0).abs() < 1e-9);
+        // From the project: the rate the app saved, or the one given over it.
+        let _ = std::fs::write(
+            dir.join("lapsewerk.json"),
+            r#"{"lapsewerk":1,"frames":[{"file":"a.ARW"}],"app":{"render":["--out","x.mov","--fps","50"]}}"#,
+        );
+        let project = |extra: &[&str]| {
+            let args = ["render", folder.as_str(), "--from-project"]
+                .iter()
+                .chain(extra)
+                .map(|s| (*s).to_owned())
+                .collect::<Vec<_>>();
+            let args = from_project(args).unwrap();
+            wb_rate(&parse(&args[1..], true).unwrap())
+        };
+        assert!((project(&[]) - 50.0).abs() < 1e-9);
+        assert!((project(&["--fps", "24"]) - 24.0).abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn foreign_photos_are_left_out_as_asked_or_as_the_app_chose() {
+        let dir = std::env::temp_dir().join(format!("lapsewerk-skip-foreign-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let folder = dir.to_string_lossy().into_owned();
+        let how = |extra: &[&str]| {
+            let args: Vec<String> = [folder.as_str(), "--out", "x.mov"]
+                .iter()
+                .chain(extra)
+                .map(|s| (*s).to_owned())
+                .collect();
+            parse(&args, true).map(|a| a.skip_foreign)
+        };
+        use lapsewerk_studio::SkipForeign;
+        assert_eq!(how(&[]), Ok(SkipForeign::Auto));
+        assert_eq!(how(&["--skip-foreign", "off"]), Ok(SkipForeign::Off));
+        assert_eq!(how(&["--skip-foreign", "on"]), Ok(SkipForeign::On));
+        assert!(how(&["--skip-foreign", "maybe"]).is_err_and(|e| e.contains("on, off or auto")));
+        // From the project: the app's choice, or the one given over it.
+        let _ = std::fs::write(
+            dir.join("lapsewerk.json"),
+            r#"{"lapsewerk":1,"frames":[{"file":"a.ARW"}],"app":{"render":["--out","x.mov","--skip-foreign","on"]}}"#,
+        );
+        let project = |extra: &[&str]| {
+            let args = ["render", folder.as_str(), "--from-project"]
+                .iter()
+                .chain(extra)
+                .map(|s| (*s).to_owned())
+                .collect::<Vec<_>>();
+            let args = from_project(args).unwrap();
+            parse(&args[1..], true).map(|a| a.skip_foreign)
+        };
+        assert_eq!(project(&[]), Ok(SkipForeign::On));
+        assert_eq!(project(&["--skip-foreign", "off"]), Ok(SkipForeign::Off));
+        // Saved by this version while there were none: the choice in its settings.
+        let _ = std::fs::write(
+            dir.join("lapsewerk.json"),
+            r#"{"lapsewerk":1,"frames":[{"file":"a.ARW"}],"app":{"skipForeign":false,"render":["--out","x.mov"]}}"#,
+        );
+        assert_eq!(project(&[]), Ok(SkipForeign::Off));
+        let _ = std::fs::write(
+            dir.join("lapsewerk.json"),
+            r#"{"lapsewerk":1,"frames":[{"file":"a.ARW"}],"app":{"skipForeign":null,"render":["--out","x.mov"]}}"#,
+        );
+        assert_eq!(project(&[]), Ok(SkipForeign::Auto));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_project_from_before_foreign_photos_keeps_them_and_says_why() {
+        use lapsewerk_studio::SkipForeign;
+        let found = vec!["A_107476.ARW".to_owned(), "A_107504.ARW".to_owned()];
+        // Saved before 0.4.3, foreign photos in the folder: kept, said with what leaving them out does.
+        let (add, say) = old_project_foreign(SkipForeign::Off, true, &found, None);
+        assert_eq!(add, ["--skip-foreign", "off"]);
+        let say = say.unwrap_or_default();
+        assert!(
+            say.contains("2 photo(s)")
+                && say.contains("A_107476.ARW, A_107504.ARW")
+                && say.contains("frame numbers"),
+            "{say}"
+        );
+        // Asked to leave them out all the same: done, with the numbers' shift said.
+        let (add, say) = old_project_foreign(SkipForeign::Off, true, &found, Some(SkipForeign::On));
+        assert!(add.is_empty() && say.is_some_and(|s| s.contains("point to later photos")));
+        // Kept as asked, or none there: nothing to say.
+        assert_eq!(
+            old_project_foreign(SkipForeign::Off, true, &found, Some(SkipForeign::Off)),
+            (Vec::new(), None)
+        );
+        assert_eq!(
+            old_project_foreign(SkipForeign::Off, true, &[], None),
+            (Vec::new(), None)
+        );
+        // A new project: the command line's own default.
+        assert_eq!(
+            old_project_foreign(SkipForeign::Auto, false, &[], None),
+            (Vec::new(), None)
+        );
+    }
 
     #[test]
     fn listing_profiles_without_a_folder_says_so_briefly() {

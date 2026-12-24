@@ -569,6 +569,136 @@ fn progress_line(
     };
 }
 
+/// Photos that do not belong to the series (another shoot's with the same numbers, another
+/// camera's): named with why; those out of time left out until chosen otherwise (as the command line
+/// does; kept in a project from before they were known), keeping or leaving out offered, those left out
+/// to be taken back.
+fn foreign_photos(app: &mut App, ui: &mut egui::Ui) {
+    use lapsewerk_studio::foreign::{ForeignPhoto, ForeignWhy, days};
+    let t = app.lang.t();
+    let lang = app.lang;
+    let Some(p) = &app.project else { return };
+    if p.foreign.is_empty() && p.mixed.is_empty() {
+        return;
+    }
+    let (choice, idle) = (p.skip_foreign, app.task.is_none());
+    let (left_out_now, old) = (p.foreign_left_out() > 0, p.foreign_old);
+    let names = |these: &[&ForeignPhoto]| {
+        crate::text::names_list(lang, &these.iter().map(|f| f.name()).collect::<Vec<_>>())
+    };
+    let mut lines = Vec::new();
+    for why in [ForeignWhy::Time, ForeignWhy::Camera, ForeignWhy::Lens] {
+        let these: Vec<&ForeignPhoto> = p.foreign.iter().filter(|f| f.why == why).collect();
+        let Some(first) = these.first() else { continue };
+        let line = match why {
+            ForeignWhy::Time => crate::text::counted(t.foreign_time, these.len()).replace(
+                "{days}",
+                &days(&these)
+                    .into_iter()
+                    .map(|d| crate::text::day(lang, d))
+                    .collect::<Vec<_>>()
+                    .join(&format!(" {} ", t.and)),
+            ),
+            ForeignWhy::Camera => crate::text::counted(t.foreign_camera, these.len())
+                .replace("{camera}", first.camera.as_deref().unwrap_or("?")),
+            ForeignWhy::Lens => crate::text::counted(t.foreign_lens, these.len())
+                .replace("{lens}", first.lens.as_deref().unwrap_or("?")),
+        };
+        lines.push(line.replace("{names}", &names(&these)));
+    }
+    // Too many to be stray photos (a block of another day or lens): only said, and asked.
+    let mut mixed_lines = Vec::new();
+    for why in [ForeignWhy::Time, ForeignWhy::Camera, ForeignWhy::Lens] {
+        let these: Vec<&ForeignPhoto> = p.mixed.iter().filter(|f| f.why == why).collect();
+        let Some(first) = these.first() else { continue };
+        let line = match why {
+            ForeignWhy::Time => crate::text::counted(t.foreign_time, these.len()).replace(
+                "{days}",
+                &days(&these)
+                    .into_iter()
+                    .map(|d| crate::text::day(lang, d))
+                    .collect::<Vec<_>>()
+                    .join(&format!(" {} ", t.and)),
+            ),
+            ForeignWhy::Camera => crate::text::counted(t.foreign_camera, these.len())
+                .replace("{camera}", first.camera.as_deref().unwrap_or("?")),
+            ForeignWhy::Lens => crate::text::counted(t.foreign_lens, these.len())
+                .replace("{lens}", first.lens.as_deref().unwrap_or("?")),
+        };
+        mixed_lines.push(line.replace("{names}", &names(&these)));
+    }
+    if !mixed_lines.is_empty() {
+        ui.add_space(6.0);
+        for line in &mixed_lines {
+            ui.label(RichText::new(line.as_str()).color(theme::WARN).size(12.5));
+        }
+        ui.label(theme::small(t.mixed_ask));
+    }
+    if p.foreign.is_empty() {
+        return;
+    }
+    let all: Vec<&ForeignPhoto> = p.foreign.iter().collect();
+    let mut chosen = None;
+    ui.add_space(6.0);
+    match choice {
+        Some(true) => {
+            ui.label(theme::small(
+                crate::text::counted(t.foreign_left_out, all.len()).replace("{names}", &names(&all)),
+            ));
+            if ui
+                .add_enabled(idle, egui::Button::new(t.foreign_take_back))
+                .clicked()
+            {
+                chosen = Some(false);
+            }
+        }
+        Some(false) => {
+            for line in &lines {
+                ui.label(theme::small(line.as_str()));
+            }
+            ui.label(theme::small(t.foreign_kept));
+            if ui
+                .add_enabled(idle, egui::Button::new(t.foreign_leave_out))
+                .clicked()
+            {
+                chosen = Some(true);
+            }
+        }
+        // Not chosen yet, those out of time left out as the command line does: the hint stays, keeping
+        // them offered.
+        None if left_out_now => {
+            for line in &lines {
+                ui.label(RichText::new(line.as_str()).color(theme::WARN).size(12.5));
+            }
+            ui.label(theme::small(t.foreign_auto));
+            if ui.add_enabled(idle, egui::Button::new(t.foreign_keep)).clicked() {
+                app.keep_foreign();
+            }
+        }
+        None => {
+            for line in &lines {
+                ui.label(RichText::new(line.as_str()).color(theme::WARN).size(12.5));
+            }
+            ui.label(theme::small(if old { t.foreign_old } else { t.foreign_advice }));
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(idle, theme::primary(t.foreign_leave_out))
+                    .clicked()
+                {
+                    chosen = Some(true);
+                }
+                // A project from before they were known has them in already: nothing to keep.
+                if !old && ui.add_enabled(idle, egui::Button::new(t.foreign_keep)).clicked() {
+                    app.keep_foreign();
+                }
+            });
+        }
+    }
+    if let Some(leave_out) = chosen {
+        app.set_skip_foreign(leave_out);
+    }
+}
+
 /// Test shots at the series' start or end (a long pause apart): offered to be left out, and
 /// those left out to be taken back.
 fn stray_photos(app: &mut App, ui: &mut egui::Ui) {
@@ -646,20 +776,7 @@ fn photos(app: &mut App, ui: &mut egui::Ui) {
     let Some(p) = &app.project else { return };
     let n = p.frames();
     let interval = p.timing.as_ref().map(|t| t.interval_ms).filter(|ms| *ms > 0);
-    // Gaps in the capture and where damaged photos were left out.
-    // A damaged photo left out makes a pause in the capture times too: one place, counted once.
-    let mut places: Vec<usize> = p
-        .timing
-        .as_ref()
-        .map(|t| t.gaps_before.clone())
-        .unwrap_or_default();
-    places.extend(p.skipped_gaps.iter().map(|(at, _)| *at));
-    // The pauses before and after test shots are said beside (as test shots), not as gaps.
-    let n_all = p.frames();
-    places.retain(|at| !(*at <= p.stray.lead || (p.stray.trail > 0 && *at >= n_all - p.stray.trail)));
-    places.sort_unstable();
-    places.dedup();
-    let gaps = places.len();
+    let (gaps, jumps) = p.gap_places();
     let (opened, beside_raws, camera) = (p.seq.is_some(), p.beside_raws, p.camera_data);
     let fps = p.fps;
     let video_len = p.video_seconds_text(app.lang);
@@ -678,7 +795,7 @@ fn photos(app: &mut App, ui: &mut egui::Ui) {
                 if left_out > 0 {
                     fact(
                         ui,
-                        t.frames,
+                        t.frames_label,
                         &t.frames_with_gaps
                             .replace("{n}", &n.to_string())
                             .replace(
@@ -694,7 +811,7 @@ fn photos(app: &mut App, ui: &mut egui::Ui) {
                             .replace("{all}", &(n + left_out).to_string()),
                     );
                 } else {
-                    fact(ui, t.frames, &n.to_string());
+                    fact(ui, t.frames_label, &n.to_string());
                 }
                 fact(
                     ui,
@@ -708,10 +825,8 @@ fn photos(app: &mut App, ui: &mut egui::Ui) {
                     t.video_length,
                     &format!("{} · {} {}", video_len, fps, t.fps_short),
                 );
-                fact(
-                    ui,
-                    t.gaps,
-                    &if gaps == 0 {
+                fact(ui, t.gaps, &{
+                    let places = if gaps == 0 {
                         t.none.to_owned()
                     } else {
                         // Places, not frames: two damaged photos side by side are one place.
@@ -719,8 +834,14 @@ fn photos(app: &mut App, ui: &mut egui::Ui) {
                             "{gaps} {}",
                             t.gap_places.get(usize::from(gaps != 1)).copied().unwrap_or("")
                         )
-                    },
-                );
+                    };
+                    let jumped = crate::text::counted(t.gap_jumps_apart, jumps);
+                    match (gaps, jumps) {
+                        (_, 0) => places,
+                        (0, _) => jumped,
+                        _ => format!("{places}; {jumped}"),
+                    }
+                });
                 if opened {
                     fact(ui, t.camera_data, &format!("{camera} / {n}"));
                     // How the lens is corrected (asked by a newcomer: was mine?).
@@ -751,15 +872,6 @@ fn photos(app: &mut App, ui: &mut egui::Ui) {
                 {
                     fact(ui, t.format, if up { t.shape_upright } else { t.shape_wide });
                 }
-                if let Some(note) = app.project.as_ref().and_then(|p| p.project_note.clone()) {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(note).color(theme::WARN).size(12.5));
-                }
-                if beside_raws > 0 {
-                    ui.add_space(6.0);
-                    ui.label(theme::small(with_n(t.raw_jpeg_note, beside_raws)));
-                }
-                stray_photos(app, ui);
                 ui.add_space(14.0);
                 if ui
                     .add_enabled(opened && app.task.is_none(), theme::primary(t.start_analysis))
@@ -821,8 +933,45 @@ fn photos(app: &mut App, ui: &mut egui::Ui) {
                     p.cursor = f;
                 }
             }
+            // The hints beside the pictures, not below the facts: with two of them (foreign photos and
+            // a block of another day) "Start analysis" and their buttons stay in sight at 1440×900.
+            if has_series_hints(app) {
+                ui.add_space(12.0);
+                theme::card().show(ui, |ui| {
+                    ui.set_max_width(720.0);
+                    ui.vertical(|ui| series_hints(app, ui, beside_raws));
+                });
+            }
         });
     });
+}
+
+/// Whether step 1 has hints on the series to show beside its pictures ([`series_hints`]).
+fn has_series_hints(app: &App) -> bool {
+    app.project.as_ref().is_some_and(|p| {
+        p.project_note.is_some()
+            || p.beside_raws > 0
+            || !p.foreign.is_empty()
+            || !p.mixed.is_empty()
+            || p.stray.lead > 0
+            || p.stray.trail > 0
+            || p.skip != (0, 0)
+    })
+}
+
+/// Step 1's hints on the series: the project's note, raws beside JPEGs, foreign photos, test shots.
+fn series_hints(app: &mut App, ui: &mut egui::Ui, beside_raws: usize) {
+    let t = app.lang.t();
+    if let Some(note) = app.project.as_ref().and_then(|p| p.project_note.clone()) {
+        ui.label(RichText::new(note).color(theme::WARN).size(12.5));
+        ui.add_space(6.0);
+    }
+    if beside_raws > 0 {
+        ui.label(theme::small(with_n(t.raw_jpeg_note, beside_raws)));
+        ui.add_space(6.0);
+    }
+    foreign_photos(app, ui);
+    stray_photos(app, ui);
 }
 
 fn fact(ui: &mut egui::Ui, label: &str, value: &str) {
@@ -2228,6 +2377,9 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
     // Dust the preview's corrections found while its removal is off: pointed out at its switch.
     let dust_seen = p.dust_known.filter(|n| *n > 0);
     let mut lens_vignette_to = None;
+    let mut wb_smooth_to = None;
+    // Whether the white balance smoothing acts on this series (the camera's white jumps).
+    let wb_smoothed = p.plan.as_ref().is_some_and(|plan| plan.wb_smoothed().is_some());
     // The camera profiles installed for the series' camera, and the one chosen.
     let camera_profiles = p.camera_profiles.clone();
     let keyframe_profile = p.keyframe_profile.clone();
@@ -2435,6 +2587,20 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
                                 });
                         });
                         ui.add_space(4.0);
+                    }
+                    // The colour flicker smoothing, beside the colour profile (both about the frames'
+                    // colours) and high enough to be seen without scrolling; a switch like its neighbours.
+                    let mut on = f.wb_smooth;
+                    let said = match (f.wb_smooth, wb_smoothed) {
+                        (true, true) => t.wb_smooth_acts,
+                        (true, false) => t.wb_smooth_steady,
+                        (false, _) => t.wb_smooth_off,
+                    };
+                    ui.scope(|ui| option(ui, t.wb_smooth, said, &mut on, |_, _| {}))
+                        .response
+                        .on_hover_text(t.wb_smooth_tip);
+                    if on != f.wb_smooth {
+                        wb_smooth_to = Some(on);
                     }
                     let mut day_night = f.keep_light.is_some();
                     if light > 1.0 || day_night {
@@ -2813,6 +2979,9 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
         });
     if let Some(on) = lens_vignette_to {
         app.set_lens_vignette(on);
+    }
+    if let Some(on) = wb_smooth_to {
+        app.set_wb_smooth(on);
     }
     if let Some(path) = camera_profile_to {
         app.set_camera_profile(path);
@@ -3585,6 +3754,21 @@ fn export(app: &mut App, ui: &mut egui::Ui) {
                     p.video_seconds_text(lang)
                 )));
             });
+            // What became of the foreign photos (step 1), said again where the video is made.
+            if !p.foreign.is_empty() {
+                let out = p.foreign_left_out();
+                let kept = p.foreign.len() - out;
+                if out > 0 {
+                    ui.label(theme::small(crate::text::counted(t.export_foreign_out, out)));
+                }
+                if kept > 0 {
+                    ui.label(
+                        RichText::new(crate::text::counted(t.export_foreign_kept, kept))
+                            .color(theme::WARN)
+                            .size(12.5),
+                    );
+                }
+            }
             if p.video_seconds() < 5.0 {
                 ui.label(theme::small(
                     t.short_video_tip
@@ -4750,6 +4934,17 @@ fn again_count_text(t: &Texts, line: &str) -> String {
             _ => t.measure_again_setup.to_owned(),
         };
     }
+    // The keyframes as they were, their development changed (white balance smoothing, vignetting).
+    if line.contains("development changed") {
+        return match numbers.as_slice() {
+            _ if line.contains("all ") => t.measure_again_develop_all.to_owned(),
+            [again, n, ..] => t
+                .measure_again_develop
+                .replace("{again}", &again.to_string())
+                .replace("{n}", &n.to_string()),
+            _ => t.measure_again_develop_all.to_owned(),
+        };
+    }
     if !line.contains("keyframes changed") {
         return t.measure_again_setup.to_owned();
     }
@@ -4854,6 +5049,14 @@ mod tests {
             again_text(&crate::text::DE, some).contains("5 von 300"),
             "{}",
             again_text(&crate::text::DE, some)
+        );
+        let develop = "analysis:      the development changed since the last analysis, not the keyframes (white balance smoothing --wb-smooth, or the lens vignetting): 120 of 230 frames measured again (5-200), the others kept";
+        assert!(again_text(&crate::text::DE, develop).contains("120 von 230 Bildern"));
+        assert!(!again_text(&crate::text::EN, develop).contains("Keyframes changed"));
+        let all = "analysis:      the development changed since the last analysis, not the keyframes (white balance smoothing --wb-smooth, or the lens vignetting): all 230 frames measured again";
+        assert_eq!(
+            again_text(&crate::text::EN, all),
+            crate::text::EN.measure_again_develop_all
         );
         let none = "analysis:      keyframes changed since the last analysis, only in what is not measured (tone curve, contrast, shadows, highlights): nothing measured again; edited: keyframes 1, 300";
         assert!(again_text(&crate::text::EN, none).ends_with("Edited: keyframe 1, 300."));

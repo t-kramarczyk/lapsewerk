@@ -46,6 +46,9 @@ pub struct Finish {
     pub auto_bright: bool,
     /// A lens database's profile evens the corners' vignetting too (`--lens-vignette`).
     pub lens_vignette: bool,
+    /// The white balance smoothed over the frames where the camera's changes from photo to photo
+    /// (`--wb-smooth auto`); off: `--wb-smooth off`.
+    pub wb_smooth: bool,
     /// The DCP camera profile every frame develops with (`--camera-profile`); `None`: the camera look.
     pub camera_profile: Option<PathBuf>,
     /// The video's brightness shaped by hand: (frame, stops) points.
@@ -102,6 +105,7 @@ impl Default for Finish {
             hold_blacks: true,
             auto_bright: true,
             lens_vignette: false,
+            wb_smooth: true,
             camera_profile: None,
             brightness: Vec::new(),
             stabilize: false,
@@ -462,8 +466,29 @@ pub struct ProjectState {
     pub camera_data: usize,
     /// Where damaged photos were left out: (frame after the gap, photos missing).
     pub skipped_gaps: Vec<(usize, usize)>,
+    /// The gaps `--fill-gaps` fills, from the capture times (as the analysis finds them): the video's
+    /// length in step 1 is the export's.
+    pub time_gaps: Vec<(usize, usize)>,
+    /// Frames of photos kept that do not belong to the series (foreign ones kept, a block too large to
+    /// be stray photos): the jumps in time at them are no gaps.
+    pub apart: Vec<usize>,
     /// The damaged photos left out, by name (said in the hints and when the export is done).
     pub skipped_names: Vec<String>,
+    /// Photos that do not belong to the series (another shoot's, another camera's), found when the
+    /// folder was opened: left out when [`Self::skip_foreign`] says so, else offered to be.
+    pub foreign: Vec<lapsewerk_studio::foreign::ForeignPhoto>,
+    /// The user's choice for them: left out (`Some(true)`), kept (`Some(false)`), or not yet asked
+    /// (`None`: as the command line, those whose time does not fit left out, and keeping them offered;
+    /// in a project from before they were known, [`Self::foreign_old`], kept).
+    pub skip_foreign: Option<bool>,
+    /// The project was saved before Lapsewerk knew foreign photos (0.4.2 and older): its video had them
+    /// and what it sets by frame number counts with them, so they stay in until chosen otherwise.
+    pub foreign_old: bool,
+    /// Photos that differ as foreign ones do but are too many to be stray ones (a block of another day
+    /// or lens): kept, only said in step 1.
+    pub mixed: Vec<lapsewerk_studio::foreign::ForeignPhoto>,
+    /// Keyframes whose sidecar holds only the camera's white balance ("as shot"): they edit nothing.
+    pub camera_only: Vec<usize>,
     /// Keyframes made from the suggestions and never saved by hand: they follow the edited ones
     /// (auto transition) whenever a keyframe is saved.
     pub untouched: Vec<(usize, String)>,
@@ -666,6 +691,15 @@ impl ProjectState {
             ),
             _ => Vec::new(),
         }
+    }
+
+    /// Photos a second in the video (its frame rate over each photo's frames, in-between frames
+    /// counted): the white balance smoothing reaches over about two seconds of it, as the command
+    /// line with this project's `--fps` and `--tween` does.
+    #[must_use]
+    pub fn wb_rate(&self) -> f64 {
+        let (_, _, (num, den), _) = self.format();
+        f64::from(num) / f64::from(den.max(1)) / (self.finish.tween + 1) as f64
     }
 
     /// The video format: size, codec, rate (numerator, denominator) and transfer, the preset's
@@ -874,14 +908,39 @@ impl ProjectState {
         points
     }
 
+    /// How the foreign photos are taken: as chosen, else as the command line takes them (`auto`),
+    /// in a project from before they were known kept (`off`).
+    #[must_use]
+    pub fn foreign_mode(&self) -> lapsewerk_studio::SkipForeign {
+        use lapsewerk_studio::SkipForeign;
+        match self.skip_foreign {
+            Some(true) => SkipForeign::On,
+            Some(false) => SkipForeign::Off,
+            None if self.foreign_old => SkipForeign::Off,
+            None => SkipForeign::Auto,
+        }
+    }
+
+    /// How many of the foreign photos are left out now.
+    #[must_use]
+    pub fn foreign_left_out(&self) -> usize {
+        let how = self.foreign_mode();
+        self.foreign.iter().filter(|f| how.leaves_out(f)).count()
+    }
+
+    /// Whether keyframe `k` edits nothing: left automatic, a sidecar nothing can read, or one holding
+    /// only the camera's white balance.
+    fn edits_nothing(&self, k: usize) -> bool {
+        self.untouched.iter().any(|(f, _)| *f == k)
+            || self.unreadable.contains(&k)
+            || self.camera_only.contains(&k)
+    }
+
     /// Whether the frames get the base look (`--base-look`): as long as no keyframe is edited by
     /// hand. An edited keyframe starts from it, so editing never makes the picture jump.
     #[must_use]
     pub fn base_look(&self) -> bool {
-        self.sidecar_keyframes
-            .iter()
-            // A sidecar nothing can read edits nothing.
-            .all(|k| self.untouched.iter().any(|(f, _)| f == k) || self.unreadable.contains(k))
+        self.sidecar_keyframes.iter().all(|k| self.edits_nothing(*k))
     }
 
     /// Keyframes edited by hand (in the app, LightCraft or another raw editor), not left automatic.
@@ -889,7 +948,7 @@ impl ProjectState {
     pub fn edited_keyframes(&self) -> usize {
         self.sidecar_keyframes
             .iter()
-            .filter(|k| !self.untouched.iter().any(|(f, _)| f == *k) && !self.unreadable.contains(k))
+            .filter(|k| !self.edits_nothing(**k))
             .count()
     }
 
@@ -907,11 +966,7 @@ impl ProjectState {
     pub fn auto_brightness(&self) -> bool {
         self.finish.auto_bright
             && self.brightness_points().is_empty()
-            && self
-                .sidecar_keyframes
-                .iter()
-                // A sidecar nothing can read edits nothing.
-                .all(|k| self.untouched.iter().any(|(f, _)| f == k) || self.unreadable.contains(k))
+            && self.sidecar_keyframes.iter().all(|k| self.edits_nothing(*k))
     }
 
     /// The HEVC rate for "high quality": half again the default for the size; `None` otherwise.
@@ -1203,8 +1258,16 @@ impl ProjectState {
         if self.skip.0 > 0 {
             put("--skip-first", Some(self.skip.0.to_string()));
         }
+        // Foreign photos as the app takes them (the choice, or the command line's own default
+        // while none is made; kept in a project from before they were known).
+        if !self.foreign.is_empty() {
+            put("--skip-foreign", Some(self.foreign_mode().word().to_owned()));
+        }
         if self.finish.lens_vignette {
             put("--lens-vignette", None);
+        }
+        if !self.finish.wb_smooth {
+            put("--wb-smooth", Some("off".to_owned()));
         }
         // The profile chosen, also when its file is gone: the command keeps the choice, and a render
         // from it says the profile is missing instead of quietly taking the camera look.
@@ -1523,12 +1586,39 @@ impl ProjectState {
         self.timecode_count().is_some() && matches!(self.format().3, Transfer::Srgb)
     }
 
-    /// The frames put in for gaps: those found in the analysis, or before it those of photos left out.
+    /// Step 1's gaps: the places in the capture with a pause or damaged photos left out (two side by side
+    /// one place; the pauses before and after test shots said as test shots), and apart from them the
+    /// jumps in time at photos kept that do not belong to the series (nothing is put in there, so the
+    /// places and the frames put in agree).
+    #[must_use]
+    pub fn gap_places(&self) -> (usize, usize) {
+        // A damaged photo left out makes a pause in the capture times too: one place, counted once.
+        let mut places: Vec<usize> = self
+            .timing
+            .as_ref()
+            .map(|t| t.gaps_before.clone())
+            .unwrap_or_default();
+        places.extend(self.skipped_gaps.iter().map(|(at, _)| *at));
+        let n = self.frames();
+        places
+            .retain(|at| !(*at <= self.stray.lead || (self.stray.trail > 0 && *at >= n - self.stray.trail)));
+        places.sort_unstable();
+        places.dedup();
+        let at_apart = |at: &usize| {
+            self.apart.contains(at) || at.checked_sub(1).is_some_and(|b| self.apart.contains(&b))
+        };
+        let jumps = places.iter().filter(|at| at_apart(at)).count();
+        places.retain(|at| !at_apart(at));
+        (places.len(), jumps)
+    }
+
+    /// The frames put in for gaps: those found in the analysis, or before it those the capture times
+    /// and the photos left out give (the same, as the export makes them).
     #[must_use]
     pub fn gap_frames(&self) -> usize {
         if self.finish.fill_gaps {
             self.quality.as_ref().map_or_else(
-                || self.skipped_gaps.iter().map(|(_, m)| m).sum(),
+                || self.time_gaps.iter().map(|(_, m)| m).sum(),
                 |q| q.missing.iter().map(|(_, m)| m).sum(),
             )
         } else {
@@ -1562,6 +1652,10 @@ impl ProjectState {
         let left_out = self.skip.0 + self.skip.1;
         if left_out > 0 {
             notes.push(crate::text::counted(lang.t().without_test_shots, left_out));
+        }
+        let left_out = self.foreign_left_out();
+        if left_out > 0 {
+            notes.push(crate::text::counted(lang.t().without_foreign, left_out));
         }
         let still_in = self.stray.lead + self.stray.trail;
         if still_in > 0 {
@@ -1656,14 +1750,15 @@ impl ProjectState {
     #[must_use]
     pub fn app_settings(&self) -> Value {
         let f = &self.finish;
-        json!({
+        let mut v = json!({
             "reached": self.reached,
             "skip": [self.skip.0, self.skip.1],
+            "skipForeign": self.skip_foreign,
             "untouchedKeyframes": self.untouched.iter().map(|(f, fp)| json!([f, fp])).collect::<Vec<_>>(),
             "editedSeen": self.edited_seen,
             "step": self.step,
             "finish": {
-                "deflicker": f.deflicker, "smoothing": f.smoothing, "thorough": f.thorough, "keepLight": f.keep_light, "holdBlacks": f.hold_blacks, "autoBright": f.auto_bright, "lensVignette": f.lens_vignette, "cameraProfile": f.camera_profile, "brightness": f.brightness,
+                "deflicker": f.deflicker, "smoothing": f.smoothing, "thorough": f.thorough, "keepLight": f.keep_light, "holdBlacks": f.hold_blacks, "autoBright": f.auto_bright, "lensVignette": f.lens_vignette, "wbSmooth": f.wb_smooth, "cameraProfile": f.camera_profile, "brightness": f.brightness,
                 "stabilize": f.stabilize, "subpixel": f.subpixel, "sharpen": f.sharpen, "sharpenAmount": (f.sharpen_amount * 100.0).round() / 100.0, "sharpenFade": f.sharpen_fade, "dust": f.dust, "smoothMotion": f.smooth_motion, "tween": f.tween,
                 "denoise": f.denoise, "lightPollution": f.light_pollution, "reduceStars": f.reduce_stars,
                 "trails": f.trails, "sky": f.sky, "reference": f.reference, "referenceLow": f.reference_low, "regional": f.regional,
@@ -1687,7 +1782,16 @@ impl ProjectState {
                 "why": match self.measured_wave_why { WaveWhy::Drawn => "drawn", WaveWhy::NoDeflicker => "nodefl", WaveWhy::Look => "look" },
                 "len": self.measured_len, "leftOut": self.measured_left_out,
             })),
-        })
+        });
+        // A project from before foreign photos were known stays one until they are chosen for (its
+        // frame numbers count with them; see `foreign_old`).
+        if self.foreign_old
+            && self.skip_foreign.is_none()
+            && let Some(o) = v.as_object_mut()
+        {
+            o.remove("skipForeign");
+        }
+        v
     }
 
     fn apply_app_settings(&mut self, v: &Value) {
@@ -1728,6 +1832,9 @@ impl ProjectState {
             let at = |k: usize| a.get(k).and_then(Value::as_u64).map_or(0, |n| n as usize);
             self.skip = (at(0), at(1));
         }
+        self.skip_foreign = v.get("skipForeign").and_then(Value::as_bool);
+        // Settings without the entry: saved before foreign photos were known.
+        self.foreign_old = lapsewerk_studio::foreign::project_choice(Some(v)).1;
         self.untouched = lapsewerk_studio::cache::untouched_in(v);
         // Shared with the command line: what the edited keyframes held when the others followed.
         self.edited_seen = v
@@ -1746,6 +1853,7 @@ impl ProjectState {
             d.hold_blacks = flag(f, "holdBlacks").unwrap_or(true);
             d.auto_bright = flag(f, "autoBright").unwrap_or(true);
             d.lens_vignette = flag(f, "lensVignette").unwrap_or(false);
+            d.wb_smooth = flag(f, "wbSmooth").unwrap_or(true);
             d.camera_profile = f
                 .get("cameraProfile")
                 .and_then(Value::as_str)
@@ -2316,7 +2424,14 @@ impl App {
             timing: None,
             camera_data: 0,
             skipped_gaps: Vec::new(),
+            time_gaps: Vec::new(),
+            apart: Vec::new(),
             skipped_names: Vec::new(),
+            foreign: Vec::new(),
+            skip_foreign: None,
+            foreign_old: false,
+            mixed: Vec::new(),
+            camera_only: Vec::new(),
             untouched: Vec::new(),
             edited_seen: String::new(),
             sidecar_keyframes: Vec::new(),
@@ -2454,16 +2569,40 @@ impl App {
             self.say(text, true);
         }
         let lens_vignette = self.project.as_ref().is_some_and(|p| p.finish.lens_vignette);
+        // The white balance smoothing, over about two seconds of the video at its frame rate (a
+        // rate chosen later makes the plan again: `sync_wb_rate`).
+        let wb_smooth = self
+            .project
+            .as_ref()
+            .map_or((lapsewerk_studio::WbSmooth::Auto, 25.0), |p| {
+                (
+                    if p.finish.wb_smooth {
+                        lapsewerk_studio::WbSmooth::Auto
+                    } else {
+                        lapsewerk_studio::WbSmooth::Off
+                    },
+                    p.wb_rate(),
+                )
+            });
         let camera_profile = self
             .project
             .as_ref()
             .and_then(|p| p.finish.usable_camera_profile());
+        let skip_foreign = self
+            .project
+            .as_ref()
+            .map_or(lapsewerk_studio::SkipForeign::Auto, |p| p.foreign_mode());
         let task = Task::spawn(&self.ctx, move |rep| {
             let open = OpenSettings {
                 lens_vignette,
                 camera_profile,
+                wb_smooth,
                 ..OpenSettings::default()
             };
+            // Photos of another shoot among them: found before opening, left out when chosen so
+            // (then they count nowhere), else offered in step 1.
+            let (foreign, mixed) = lapsewerk_studio::foreign::find_all(&files);
+            let files = lapsewerk_studio::foreign::without(&files, &foreign, skip_foreign);
             let opened = lapsewerk_studio::open(&files, &open, rep);
             match opened {
                 Ok((seq, plan)) => {
@@ -2483,6 +2622,9 @@ impl App {
                         plan,
                         timing,
                         camera_profiles,
+                        files,
+                        foreign,
+                        mixed,
                     }))
                 }
                 Err(e) => Outcome::Failed(e),
@@ -2534,6 +2676,84 @@ impl App {
         self.open_folder(&folder);
     }
 
+    /// Leaves out the photos that do not belong to the series (`true`), or keeps them: the folder
+    /// opened again so. What is set by frame (the drawn brightness, frames marked to replace,
+    /// keyframes left automatic) stays with its photo. The originals are never touched.
+    pub fn set_skip_foreign(&mut self, leave_out: bool) {
+        let Some(p) = &mut self.project else { return };
+        if p.skip_foreign == Some(leave_out) || self.task.is_some() {
+            return;
+        }
+        let damaged = |f: &PathBuf| {
+            f.file_name()
+                .is_some_and(|n| p.skipped_names.iter().any(|s| *s == n.to_string_lossy()))
+        };
+        // The photos once opened again: these without the foreign ones, or all the folder's (test
+        // shots and damaged photos still left out).
+        let next: Vec<PathBuf> = if leave_out {
+            p.files
+                .iter()
+                .filter(|f| !p.foreign.iter().any(|x| &x.path == *f))
+                .cloned()
+                .collect()
+        } else {
+            let all = lapsewerk_studio::frame_files(&p.folder)
+                .map(|f| f.files)
+                .unwrap_or_default();
+            let n = all.len();
+            all.get(p.skip.0.min(n)..n.saturating_sub(p.skip.1).max(p.skip.0.min(n)))
+                .unwrap_or_default()
+                .iter()
+                .filter(|f| !damaged(f))
+                .cloned()
+                .collect()
+        };
+        // The same photos either way (none of them left out by the command line's default, or
+        // all already): only the choice is noted.
+        if next == p.files {
+            p.skip_foreign = Some(leave_out);
+            self.save_project_settings();
+            return;
+        }
+        let moved = frame_moves(&p.files, &next);
+        let shift = |i: usize| moved.get(i).copied().flatten();
+        p.finish.brightness = p
+            .finish
+            .brightness
+            .iter()
+            .filter_map(|&(f, s)| Some((shift(f)?, s)))
+            .collect();
+        p.finish.replace_marked = p.finish.replace_marked.iter().filter_map(|&f| shift(f)).collect();
+        p.untouched = p
+            .untouched
+            .iter()
+            .filter_map(|(f, fp)| Some((shift(*f)?, fp.clone())))
+            .collect();
+        p.skip_foreign = Some(leave_out);
+        // The measurement was of other frames.
+        p.measured = None;
+        p.reached = 1;
+        p.step = 1;
+        let folder = p.folder.clone();
+        self.save_project_settings();
+        self.open_folder(&folder);
+    }
+
+    /// Keeps the photos that do not belong to the series in, as chosen (the hint stays, quieter):
+    /// those the command line's default left out come back.
+    pub fn keep_foreign(&mut self) {
+        let Some(p) = &mut self.project else { return };
+        if p.skip_foreign.is_some() {
+            return;
+        }
+        if p.foreign_left_out() > 0 {
+            self.set_skip_foreign(false);
+        } else {
+            p.skip_foreign = Some(false);
+            self.save_project_settings();
+        }
+    }
+
     /// Turns the lens profile's vignetting correction on or off: the folder opened again with it
     /// (the frames' development changes, so their analysis too).
     pub fn set_lens_vignette(&mut self, on: bool) {
@@ -2542,6 +2762,23 @@ impl App {
             return;
         }
         p.finish.lens_vignette = on;
+        p.measured = None;
+        let (folder, step) = (p.folder.clone(), p.step);
+        self.save_project_settings();
+        self.open_folder(&folder);
+        if let Some(p) = &mut self.project {
+            p.step = step.min(p.reached.max(1));
+        }
+    }
+
+    /// Turns the white balance smoothing on or off: the folder opened again with it (the frames'
+    /// white balance changes where the camera's jumped, so their analysis too).
+    pub fn set_wb_smooth(&mut self, on: bool) {
+        let Some(p) = &mut self.project else { return };
+        if p.finish.wb_smooth == on || self.task.is_some() {
+            return;
+        }
+        p.finish.wb_smooth = on;
         p.measured = None;
         let (folder, step) = (p.folder.clone(), p.step);
         self.save_project_settings();
@@ -2698,6 +2935,8 @@ impl App {
     /// Renders the movie, or (`proof`) a small, quick test video beside the photos that opens when
     /// done. The preview's corrections are used when they were made with these settings.
     pub fn start_export(&mut self, proof: bool) {
+        // The plan made for the frame rate chosen (when the sequence is free; else in the task).
+        self.sync_wb_rate();
         let correcting = matches!(self.task, Some((TaskKind::Correct, _)));
         let Some(p) = &mut self.project else { return };
         let (Some(seq), Some(plan)) = (p.seq.clone(), p.plan.clone()) else {
@@ -2824,6 +3063,7 @@ impl App {
             .then(|| p.corrected.clone())
             .flatten();
         let opts = p.measure_settings();
+        let rate = p.wb_rate();
         if !proof {
             p.exported = None;
             p.colour_clip = None;
@@ -2854,6 +3094,16 @@ impl App {
                 None => None,
             };
             let mut seq = lock(&seq);
+            // Another frame rate chosen while the sequence was busy: the plan made for it here
+            // (the white balance smoothed over about two seconds of this video), measured anew.
+            let (plan, analysis, ready) = if seq.set_wb_rate(rate, &plan) {
+                match seq.plan(lapsewerk_core::keyframes::Interpolation::Smooth) {
+                    Ok(p) => (Arc::new(p), None, None),
+                    Err(e) => return Outcome::Failed(e.to_string()),
+                }
+            } else {
+                (plan, analysis, ready)
+            };
             let a = match analysis {
                 Some(a) => a,
                 None => match lapsewerk_studio::cache::analyse_cached(&mut seq, &plan, &opts, rep, &folder) {
@@ -3487,6 +3737,7 @@ impl App {
             p.other_editor = s.other_editor_beside();
             p.unknown = s.unknown_settings();
             odd.retain(|f| !p.other_editor.contains(f));
+            p.camera_only = s.camera_only_keyframes();
             (s.plan(lapsewerk_core::keyframes::Interpolation::Smooth), odd)
         };
         p.unreadable = unreadable;
@@ -3532,9 +3783,30 @@ impl App {
         }
     }
 
+    /// The white balance smoothing reaches over about two seconds of the video: another frame rate
+    /// (or in-between frames) chosen since the plan was made, and the plan is made again for it
+    /// when it smoothed (the previews, the measuring and the export then smooth as the command line
+    /// does with that `--fps`). Waits while the sequence is in use (the export checks it itself).
+    fn sync_wb_rate(&mut self) {
+        let Some(p) = &mut self.project else { return };
+        let (Some(seq), Some(plan)) = (p.seq.clone(), p.plan.clone()) else {
+            return;
+        };
+        let rate = p.wb_rate();
+        let again = match seq.try_lock() {
+            Ok(mut s) => s.set_wb_rate(rate, &plan),
+            Err(_) => return,
+        };
+        if again {
+            p.measured = None;
+            self.replan();
+        }
+    }
+
     /// Takes in a finished task.
     pub fn poll(&mut self) {
         self.sync_framing();
+        self.sync_wb_rate();
         self.watch_external();
         self.watch_keyframes();
         self.previews.poll(&self.ctx);
@@ -3586,6 +3858,10 @@ impl App {
         match outcome {
             Outcome::Opened(o) => {
                 let o = *o;
+                // Foreign photos left out (or kept): the photos are those opened.
+                p.foreign = o.foreign;
+                p.mixed = o.mixed;
+                p.files = o.files;
                 // Unreadable files were left out: the frames are those opened.
                 p.skipped_names = o
                     .seq
@@ -3631,11 +3907,30 @@ impl App {
                 p.camera_data = o.seq.frames().iter().filter(|f| f.exposure.is_some()).count();
                 p.skipped_gaps = o.seq.skipped_gaps();
                 p.timing = o.timing;
-                p.stray = p
-                    .timing
-                    .as_ref()
-                    .map(|t| lapsewerk_core::sequence::stray_ends(o.seq.frames(), t))
-                    .unwrap_or_default();
+                p.time_gaps = lapsewerk_studio::gaps_to_fill(o.seq.frames(), &p.skipped_gaps);
+                // Foreign photos kept in say nothing of the series' start or end, nor does a block too
+                // large to be stray photos (said as such, not again as test shots).
+                let kept_foreign: Vec<usize> = o
+                    .seq
+                    .frames()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| {
+                        f.path.file_name().is_some_and(|n| {
+                            p.foreign
+                                .iter()
+                                .chain(p.mixed.iter())
+                                .any(|x| x.path.file_name() == Some(n))
+                        })
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                p.stray = if p.timing.is_some() {
+                    lapsewerk_core::sequence::stray_ends_besides(o.seq.frames(), &kept_foreign)
+                } else {
+                    lapsewerk_core::sequence::StrayEnds::default()
+                };
+                p.apart = kept_foreign;
                 // A new project of photos smaller than 4K: Full HD, not a 4K video scaled up.
                 if !p.preset_chosen && o.seq.source_size(0).is_some_and(|(w, h)| w.max(h) < 3840) {
                     p.preset = 2;
@@ -3649,6 +3944,7 @@ impl App {
                 let mut odd = o.seq.unreadable_sidecars();
                 odd.retain(|f| !p.other_editor.contains(f));
                 p.unreadable = odd;
+                p.camera_only = o.seq.camera_only_keyframes();
                 p.developed = lapsewerk_studio::developed_size(&o.seq, &o.plan, 0);
                 p.lens = o.seq.lens(0);
                 p.camera_profiles = o.camera_profiles;
@@ -4283,6 +4579,14 @@ pub fn stretches_words(lang: crate::text::Lang, s: &[ClipStretch]) -> String {
         .join(", ")
 }
 
+/// Where each of `before`'s frames is in `after` (by its photo), `None` where it is gone.
+#[must_use]
+pub fn frame_moves(before: &[PathBuf], after: &[PathBuf]) -> Vec<Option<usize>> {
+    let at: std::collections::HashMap<&PathBuf, usize> =
+        after.iter().enumerate().map(|(i, f)| (f, i)).collect();
+    before.iter().map(|f| at.get(f).copied()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -4390,6 +4694,176 @@ mod tests {
             };
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn photos_of_another_shoot_are_offered_and_left_out_as_chosen() {
+        let config =
+            std::env::temp_dir().join(format!("lapsewerk-app-config-foreign-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lapsewerk-app-foreign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Twelve photos every 30 s; the sixth, by its number, from a night months before.
+        let jpeg = include_bytes!("../../../crates/develop/tests/data/frame.jpg");
+        for i in 0..12 {
+            let when = if i == 5 {
+                "2024:09:12 21:11:26".to_owned()
+            } else {
+                format!("2025:01:19 18:{:02}:{:02}", i / 2, (i % 2) * 30)
+            };
+            let mut bytes = lapsewerk_develop::jpeg_taken_at(jpeg, &when, "ILCE-6400");
+            bytes.extend_from_slice(format!("frame {i}").as_bytes());
+            std::fs::write(dir.join(format!("f{i:03}.jpg")), bytes).unwrap();
+        }
+        let original = std::fs::read(dir.join("f005.jpg")).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.autopilot = Some(1);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        let p = app.project.as_mut().unwrap();
+        assert_eq!(p.foreign.len(), 1);
+        assert_eq!(p.foreign[0].name(), "f005.jpg");
+        // Nothing chosen yet: left out as the command line does (its time does not fit), said in step 1
+        // and 6, and the saved command says so too.
+        assert_eq!((p.skip_foreign, p.frames()), (None, 11));
+        assert_eq!(p.foreign_left_out(), 1);
+        assert!(
+            p.cli_args()
+                .windows(2)
+                .any(|w| w[0] == "--skip-foreign" && w[1] == "auto")
+        );
+        assert!(p.video_seconds_text(Lang::De).contains("ohne 1 fremdes Foto"));
+        // Before the analysis, the gap the left-out photo leaves (its neighbours 60 s apart) is counted
+        // as the export fills it: step 1 says the length step 6 says.
+        assert!(p.quality.is_none());
+        assert_eq!(
+            (p.time_gaps.clone(), p.gap_frames(), p.gap_places()),
+            (vec![(5, 1)], 1, (1, 0))
+        );
+        assert!(
+            p.video_seconds_text(Lang::De).contains("mit 1 eingefügten Bild"),
+            "{}",
+            p.video_seconds_text(Lang::De)
+        );
+        // A brightness drawn on the ninth photo stays with it when "Keep" takes the photo back.
+        p.finish.brightness = vec![(7, 0.5)];
+        app.keep_foreign();
+        settle(&mut app, &ctx);
+        let p = app.project.as_ref().unwrap();
+        assert_eq!((p.skip_foreign, p.frames()), (Some(false), 12));
+        assert_eq!(p.finish.brightness, vec![(8, 0.5)]);
+        assert!(
+            p.cli_args()
+                .windows(2)
+                .any(|w| w[0] == "--skip-foreign" && w[1] == "off")
+        );
+        app.set_skip_foreign(true);
+        settle(&mut app, &ctx);
+        let p = app.project.as_ref().unwrap();
+        assert_eq!(p.frames(), 11);
+        assert!(!p.files.iter().any(|f| f.ends_with("f005.jpg")));
+        assert_eq!(
+            p.seq.as_ref().map(|s| lock(s).len()),
+            Some(11),
+            "not opened, counted nowhere"
+        );
+        assert_eq!(p.finish.brightness, vec![(7, 0.5)]);
+        assert!(
+            p.cli_args()
+                .windows(2)
+                .any(|w| w[0] == "--skip-foreign" && w[1] == "on")
+        );
+        assert!(
+            p.video_seconds_text(Lang::De).contains("ohne 1 fremdes Foto"),
+            "{}",
+            p.video_seconds_text(Lang::De)
+        );
+        // Kept in the project file (and so by --from-project).
+        let saved = ProjectFile::load(&dir).unwrap().unwrap();
+        assert_eq!(
+            saved.app.as_ref().and_then(|a| a.get("skipForeign")),
+            Some(&json!(true))
+        );
+        assert!(!saved.frames.iter().any(|f| f.file == "f005.jpg"));
+        // Taken back: all twelve again, the brightness on its photo.
+        app.set_skip_foreign(false);
+        settle(&mut app, &ctx);
+        let p = app.project.as_ref().unwrap();
+        assert_eq!((p.skip_foreign, p.frames()), (Some(false), 12));
+        assert_eq!(p.finish.brightness, vec![(8, 0.5)]);
+        // The original is never touched.
+        assert_eq!(std::fs::read(dir.join("f005.jpg")).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn a_project_from_before_foreign_photos_keeps_them_until_chosen() {
+        let config =
+            std::env::temp_dir().join(format!("lapsewerk-app-config-foreign-old-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lapsewerk-app-foreign-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let jpeg = include_bytes!("../../../crates/develop/tests/data/frame.jpg");
+        for i in 0..12 {
+            let when = if i == 5 {
+                "2024:09:12 21:11:26".to_owned()
+            } else {
+                format!("2025:01:19 18:{:02}:{:02}", i / 2, (i % 2) * 30)
+            };
+            let mut bytes = lapsewerk_develop::jpeg_taken_at(jpeg, &when, "ILCE-6400");
+            bytes.extend_from_slice(format!("frame {i}").as_bytes());
+            std::fs::write(dir.join(format!("f{i:03}.jpg")), bytes).unwrap();
+        }
+        // As Lapsewerk 0.4.2 saved it: no word of foreign photos, a brightness on the ninth photo
+        // counted with the foreign one in.
+        std::fs::write(
+            dir.join("lapsewerk.json"),
+            r#"{"lapsewerk":1,"frames":[{"file":"f000.jpg"}],"app":{"reached":2,"skip":[0,0],"finish":{"brightness":[[8,0.5]]},"render":["--out","x.mov","--brightness","9:+0.5"]}}"#,
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.autopilot = Some(1);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        let p = app.project.as_ref().unwrap();
+        assert!(p.foreign_old);
+        assert_eq!((p.skip_foreign, p.frames(), p.foreign_left_out()), (None, 12, 0));
+        // The kept photo's jump in time is no gap: nothing put in, said apart in step 1.
+        assert_eq!((p.apart.clone(), p.gap_frames()), (vec![5], 0));
+        assert_eq!(p.gap_places().0, 0);
+        assert!(p.gap_places().1 >= 1, "{:?}", p.gap_places());
+        assert_eq!(p.finish.brightness, vec![(8, 0.5)]);
+        assert!(
+            p.cli_args()
+                .windows(2)
+                .any(|w| w[0] == "--skip-foreign" && w[1] == "off")
+        );
+        // Saved again, still a project whose choice is open (the command line keeps them too).
+        app.save_project_settings();
+        let saved = ProjectFile::load(&dir).unwrap().unwrap();
+        assert!(saved.app.as_ref().is_some_and(|a| a.get("skipForeign").is_none()));
+        // Left out when chosen: the brightness moves with its photo.
+        app.set_skip_foreign(true);
+        settle(&mut app, &ctx);
+        let p = app.project.as_ref().unwrap();
+        assert_eq!((p.frames(), p.finish.brightness.clone()), (11, vec![(7, 0.5)]));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn frames_move_with_their_photos() {
+        let p = |s: &str| PathBuf::from(s);
+        let before = [p("a"), p("b"), p("x"), p("c")];
+        let after = [p("a"), p("b"), p("c")];
+        assert_eq!(
+            frame_moves(&before, &after),
+            vec![Some(0), Some(1), None, Some(2)]
+        );
+        assert_eq!(frame_moves(&after, &before), vec![Some(0), Some(1), Some(3)]);
     }
 
     #[test]
@@ -4568,6 +5042,63 @@ mod tests {
         }
         p.timecode.clear();
         assert!(p.timecode_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn another_frame_rate_smooths_the_white_balance_over_two_seconds_of_it() {
+        use lapsewerk_core::whitebalance::sigma_for_fps;
+        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-wbrate-{}", std::process::id()));
+        let n = 12;
+        let dir = frames("wbrate", n);
+        let paths: Vec<PathBuf> = (0..n).map(|i| dir.join(format!("f{i:03}.jpg"))).collect();
+        // Every photo with the camera's white balance ("auto"), jumping from photo to photo.
+        {
+            let mut seq = lapsewerk_develop::Sequence::open(&paths).unwrap();
+            for f in 0..n {
+                let mut d = seq.settings(f).unwrap();
+                let t = lapsewerk_develop::controls::get(&d, "wb.temp").unwrap_or(0.0);
+                let jump = if f % 2 == 0 { 150.0 } else { -150.0 };
+                lapsewerk_develop::controls::set(&mut d, "wb.temp", t + jump);
+                let sidecar = seq.save_keyframe(f, d).unwrap();
+                let text = std::fs::read_to_string(&sidecar).unwrap();
+                let auto = text.replace("\"wb\":{\"mode\":\"custom\"", "\"wb\":{\"mode\":\"auto\"");
+                assert!(text != auto, "the white balance's mode in the sidecar");
+                std::fs::write(&sidecar, auto).unwrap();
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        let sigma = |app: &App| {
+            app.project
+                .as_ref()
+                .and_then(|p| p.plan.as_ref())
+                .and_then(|plan| plan.wb_smoothed())
+                .map(|w| w.sigma)
+        };
+        let p = app.project.as_mut().unwrap();
+        p.fps = 25;
+        p.ntsc = false;
+        app.poll();
+        assert_eq!(sigma(&app), Some(sigma_for_fps(25.0)), "smoothed at 25 fps");
+        // Another rate chosen after opening: the plan made again for it, as `--fps 50` makes it.
+        app.project.as_mut().unwrap().fps = 50;
+        app.poll();
+        assert_eq!(sigma(&app), Some(sigma_for_fps(50.0)));
+        assert!(app.project.as_ref().unwrap().stale, "measured anew");
+        // One in-between frame after each photo: 25 photos a second again.
+        app.project.as_mut().unwrap().finish.tween = 1;
+        app.poll();
+        assert_eq!(sigma(&app), Some(sigma_for_fps(25.0)));
+        // What the command line is handed says the same rate.
+        let args = app.project.as_ref().unwrap().cli_args();
+        let given = |key: &str| args.windows(2).find(|w| w[0] == key).map(|w| w[1].clone());
+        assert_eq!(given("--fps").as_deref(), Some("50"), "{args:?}");
+        assert_eq!(given("--tween").as_deref(), Some("1"), "{args:?}");
+        assert!((app.project.as_ref().unwrap().wb_rate() - 25.0).abs() < 1e-9);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&config);
     }

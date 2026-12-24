@@ -25,6 +25,29 @@ Auf der **Startseite** wählst du den Ordner mit der Fotoserie (oder ziehst ihn 
    und ihre Stelle später gefüllt) → *Analyse starten*. Liegen die ersten oder letzten Fotos durch eine lange Pause
    vom Rest getrennt (Probeaufnahmen), bietet die App *Weglassen* an; *Doch verwenden* macht es rückgängig. Keine
    Datei wird dabei verschoben oder gelöscht.
+   Liegen **fremde Fotos** in der Serie – etwa aus einer anderen Nacht mit denselben Dateinummern, oder von einer
+   anderen Kamera oder einem anderen Objektiv –, sagt Schritt 1 das gelb mit Datum und Dateinamen („3 Fotos passen
+   zeitlich nicht in die Serie (aufgenommen am 12.09.2024)“). Im Film würden sie als fremde Bilder aufblitzen.
+   Solange du nichts wählst, lässt Lapsewerk die zeitlich unpassenden weg – wie die Kommandozeile –, der Hinweis bleibt
+   stehen, und *Behalten* holt sie zurück; *Wieder aufnehmen* macht ein *Auslassen* rückgängig. Fotos, die nur von
+   einer anderen Kamera oder einem anderen Objektiv stammen (ihre Zeit passt, vielleicht gewollt), bleiben drin, bis du
+   *Auslassen* wählst. Schritt 6 sagt beim Export noch einmal, wie viele fremde Fotos ausgelassen oder behalten sind.
+   Die Wahl wird im Projekt gespeichert. Ein Projekt aus Lapsewerk 0.4.2 oder älter hatte die fremden Fotos im Film,
+   und seine Bildnummern (gezeichnete Helligkeit, zu ersetzende Bilder) zählen mit ihnen: Es behält sie, bis du
+   *Auslassen* wählst – dann wandern diese Angaben mit ihrem Foto (einen Knopf *Behalten* gibt es dort nicht, sie sind
+   ja schon drin). Die Hinweise zu fremden Fotos und Probeaufnahmen stehen rechts unter den Bildern, sodass
+   *Analyse starten* auch bei mehreren Hinweisen ohne Scrollen sichtbar bleibt. Die Videolänge in Schritt 1 zählt die
+   Bilder, die der Export in Lücken einfügt (Feinschliff → *Lücken füllen*), schon mit, wie Schritt 6. Sprünge in der
+   Aufnahmezeit an behaltenen fremden Fotos sind keine Lücken – dort wird nichts eingefügt –, Schritt 1 nennt sie
+   getrennt („2 Zeitsprünge an fremden Fotos (keine Lücken)“). Als fremd gilt höchstens jedes 20. Foto (mindestens
+   3); mehr, die abweichen – etwa 20 Fotos von einem anderen Tag oder mit einem anderen Objektiv –, sind eher eine
+   zweite Serie: Schritt 1 und das Protokoll nennen sie und fragen, ob das gewollt ist, lassen sie aber nie weg.
+   Ein ausgelassenes Foto zählt nirgends mit: nicht beim
+   Entflackern, bei den Keyframes, beim Glätten des Weißabgleichs und nicht bei der Filmlänge. Erkannt wird nur an
+   der Aufnahmezeit (sie passt nicht zum Ablauf der Serie: anderer Tag, weit außerhalb, ein Sprung zurück und wieder
+   vor) und an Kamera oder Objektiv – nie an der Belichtung, denn die ändert sich bei Tag-zu-Nacht-Serien gewollt.
+   Pausen, ein geändertes Intervall, Serien über Mitternacht und mehrere ganze Nächte in einem Ordner gelten nicht als
+   fremd. Die Originale bleiben unverändert.
 2. **Analyse:** Flackern, Belichtungssprünge und Lichtwechsel in Worten, dazu die Helligkeitskurve. Klicken oder
    ziehen in der Kurve zeigt das Bild an dieser Stelle.
    Darunter stehen **Hinweise**: auffällige Einzelbilder (Blitz, Scheinwerfer, jemand vor der Linse) werden durch ihre
@@ -67,7 +90,8 @@ Auf der **Startseite** wählst du den Ordner mit der Fotoserie (oder ziehst ihn 
    du hast zwei oder mehr Keyframes bearbeitet, z. B. in einem anderen Raw-Programm: dann bestimmen sie die Helligkeit),
    „Zu dunkle Serie automatisch aufhellen“, „Video nachschärfen“ (an, Stärke 0,3; Regler bis 2: Kanten klarer, Rauschen bleibt; bei Serien von Tag bis Nacht zur Nacht
    hin auf ein Drittel abgeschwächt – Haken „Zur Nacht hin abschwächen“, bei reinen Nachtserien von selbst aus), „Randabdunklung des Objektivs ausgleichen“ (nur mit Objektivprofil; nachts
-   lieber aus; die Bildmitte kann danach etwas dunkler wirken, weil die automatische Aufhellung weniger anhebt), Verwacklung, Staub,
+   lieber aus; die Bildmitte kann danach etwas dunkler wirken, weil die automatische Aufhellung weniger anhebt),
+   „Farbflackern glätten“ (an; siehe unten), Verwacklung, Staub,
    Bewegung, Rauschen, Nachthimmel. **Farbprofil** (direkt unter „Flackern entfernen“; nur bei Raws, wenn eine
    Raw-Software auf dem Mac Farbprofile für deine Kamera installiert hat): Standard und empfohlen ist der *Kamera-Look* –
    die Farben wie im JPEG deiner Kamera. Die anderen
@@ -113,7 +137,9 @@ Auf der **Startseite** wählst du den Ordner mit der Fotoserie (oder ziehst ihn 
    verloren gehen, sagt die Fertig-Anzeige, in welchen Bildern, mit einem Knopf zu den Keyframes (dort die Sättigung
    etwas senken); das Log (`colour clip:`) und `INFO.txt` (`colour`) nennen Abschnitt, Farbe und Anteil. Ebenso
    gemeldet wird ein Farbkanal, der in großen, dunklen, gefärbten Schatten auf 0 fällt (über 15 % des Bildes, z. B. ein
-   Wald unter Natriumlicht: „blue at zero“); dort helfen hellere Tiefen oder Schwarzwerte im Keyframe.
+   Wald unter Natriumlicht: „blue at zero“); dort helfen hellere Tiefen oder Schwarzwerte im Keyframe. Halten die
+   XMP-Dateien nur den Weißabgleich der Kamera („Wie aufgenommen“), färbt meist dieser die Nacht gelb oder oliv: Das
+   Log rät dann zu einem Keyframe mit eigenem, für die Nacht kühlerem Weißabgleich.
    Gezählt wird in den gelieferten Bildern in ihrer Größe, ohne Weiß und Schwarz; ein Scope, das jedes Pixel an der
    Kanalgrenze zählt, zeigt deshalb oft längere Abschnitte.
 
@@ -128,6 +154,31 @@ CC BY-SA 3.0) aus dem Internet; nur auf deinen Klick. Danach gleicht Lapsewerk d
 kennt, sofern die Raw-Datei keine eigene Korrektur mitbringt. Die Randabdunklung bleibt, wie fotografiert; der Haken
 „Randabdunklung des Objektivs ausgleichen“ in Schritt 4 (Kommandozeile `--lens-vignette`) gleicht sie auch aus. Auch die
 Kommandozeile nutzt die geladene Datenbank; die Zeile `lens:` im Log und „Objektiv“ in Schritt 1 sagen, was gilt. In der App gilt das für neu geöffnete Projekte, auf der Kommandozeile sofort.
+
+**Farbflackern glätten** (Schritt 4, Kommandozeile `--wb-smooth`): Stellt die Kamera den Weißabgleich selbst ein
+(automatischer Weißabgleich), wird jedes Foto ein wenig wärmer oder kühler – im Film flackern dann die Farben. Das
+zeigt sich nur, wenn jedes Foto eine XMP-Datei mit „Wie aufgenommen“ (oder „Automatisch“) hat, etwa nach dem Speichern
+aller Metadaten in einer Raw-Software; ohne solche Dateien nimmt Lapsewerk für alle Bilder den Weißabgleich des ersten
+Keyframes, dann flackert nichts. Steht in einer solchen XMP-Datei nichts außer diesem Weißabgleich, gilt das Foto nicht
+als bearbeiteter Keyframe: Es legt weder Look noch Helligkeit fest, „Tag ↔ Nacht“, das automatische Aufhellen und der
+Grundlook bleiben wie bei einer Serie ohne XMP; nur der Weißabgleich folgt dort der Kamera (und wird geglättet). Lapsewerk gleicht Farbtemperatur und Tönung über etwa zwei Sekunden Film aus (bei
+25 Bildern/s etwa 50 Bilder). Ein einzelnes Bild, das stark abweicht, wird zu seinen Nachbarn gezogen; ein langsamer
+Wechsel, etwa ein Sonnenuntergang, der wärmer wird, bleibt. Einen Weißabgleich, den du in einem Keyframe selbst
+eingestellt hast, behält Lapsewerk genau bei; dazwischen folgt die Glättung. Bleibt der Weißabgleich gleich (die
+meisten Serien: fester Weißabgleich an der Kamera), ändert sich nichts – der Film bleibt Bit für Bit derselbe.
+Der Schalter ist standardmäßig an; Umschalten misst die Serie neu. Die zwei Sekunden richten sich nach der Bildrate,
+die beim Export gilt: Stellst du sie in Schritt 6 um, rechnet Lapsewerk die Glättung dafür neu (und misst die
+betroffenen Bilder neu); Zwischenbilder zählen mit, die Glättung reicht also über die Fotos, die in zwei Sekunden Film
+vorkommen. Auf der Kommandozeile gilt dasselbe mit `--fps` und `--tween`, auch mit `--from-project`.
+Mit `--verify` (oder „Ergebnis messen“) nennt das Protokoll in der Zeile `verified: colour flicker as seen`, wie
+stark die Farbe des fertigen Films von Bild zu Bild schwankt (ΔE). Gemessen wird die
+Farbe jedes Bildes, wie man sie aus etwas Abstand sieht – dunkle Nachtserien werden dafür nicht aufgehellt, ihr
+Rauschen zählt also nicht als Farbflackern. Ändert sich das Licht der Szene stark (Tag in die Nacht), nennt die Zeile den
+Wert auch für das helle, dämmrige und dunkle Drittel dieses Lichts (`by the scene's light: bright …, dim …, dark …`): Im Gesamtwert
+bestimmt sonst die unruhige Farbe der Nacht das Ergebnis, und die Wirkung der Glättung am Tag und in der Dämmerung geht unter.
+Bestimmt das dunkle Drittel den Gesamtwert, sagt die Zeile, ob seine Farbe über viele Bilder schwankt oder vor allem
+einzelne Bilder herausspringen (etwa eine von Stadtlicht angestrahlte Wolke), und nennt die auffälligsten Bilder. Ein HEVC-Film zeigt meist etwas weniger, als die Zeile nennt, weil die
+Kompression feine Farbschwankungen glättet.
 
 **Farben seit 0.2:** Lapsewerk 0.2 entwickelt mit dem neueren LightCraft (Rechenweg 10 statt 2): weniger
 Farbrauschen, etwas satter. Ein Projekt aus 0.1 sieht deshalb beim erneuten Öffnen etwas anders aus; alle Keyframes
@@ -203,8 +254,10 @@ geglättet). `--auto-brightness` hebt eine zu dunkel gezeigte Serie einmal für 
 zu dunkler Tag auf Tageshelligkeit, eine Sternennacht so, dass der Himmel dunkel bleibt, etwa 30 von 255). Als Tag
 gilt dabei nur, was laut Belichtung (EXIF) bei Tageslicht entstand: eine hell belichtete, beleuchtete Nacht (Platz,
 Lichtshow im Dunst) wird nicht wie ein Tag angehoben. In der App schaltet „Zu dunkle Serie automatisch aufhellen“
-(Schritt 4) das ab. Mit dem Farb-Look „Schwarzweiß“ hellt die automatische Aufhellung eine dunkle Serie derzeit nicht
-auf; wer sie heller möchte, stellt die Belichtung im Keyframe ein oder zieht die Handkurve.
+(Schritt 4) das ab. Die Aufhellung richtet sich nach der mittleren Helligkeit des ganzen Bildes. Mit dem Farb-Look
+„Schwarzweiß“ ist eine Nachtserie im Mittel oft schon hell genug (die Schwarzweiß-Mischung macht farbige Lampen und
+Vordergrund heller, den blauen Himmel dunkler) und bleibt dann, wie sie ist, obwohl der Himmel etwas dunkler wirkt als
+in Farbe; wer ihn heller möchte, stellt die Belichtung im Keyframe ein oder zieht die Handkurve.
 `--base-look` gibt unbearbeiteten Serien einen Grund-Look: Tiefen auf, Lichter gehalten. Vom Tag in die Nacht werden
 die dunklen Töne in der dunkleren Hälfte des Lichtwechsels tiefer, damit die Nacht dunkel und klar bleibt statt grau;
 die Farben bleiben dabei, wie sie sind (alle drei Kanäle um denselben Faktor).
@@ -399,8 +452,10 @@ ausrichten.
 | `--sharpen F` | das fertige Video in seiner Größe nachschärfen (0–2; die App nimmt 0,3) – nur Kanten, an den Nachbarpixeln begrenzt: Rauschen, Himmel und Sterne bleiben ruhig |
 | `--sharpen-night F` | mit `--sharpen`: die Stärke im dunkelsten Bild; dazwischen folgt die Schärfung dem Licht der Szene (Tag bis Nacht: `--sharpen 0.3 --sharpen-night 0.1`, wie die App) |
 | `--lens-vignette` | mit Objektivprofil aus der Datenbank auch die Randabdunklung ausgleichen (sonst nur die Verzeichnung) |
+| `--wb-smooth on\|off\|auto` | Farbflackern glätten: springt der Weißabgleich von Bild zu Bild (automatischer Weißabgleich der Kamera), werden Farbtemperatur und Tönung über etwa 2 s Film ausgeglichen. `auto` (Standard): nur wenn er springt; `off`: jedes Bild mit seinem eigenen Weißabgleich. Das Protokoll sagt es in der Zeile `white balance:`; ohne XMP-Dateien gilt der Weißabgleich des ersten Fotos für alle Bilder („fixed, nothing to smooth“) |
 | `--camera-profile NAME` | alle Bilder mit einem installierten Farbprofil entwickeln statt mit dem Kamera-Look (ein DCP-Profil oder ein XMP-Profil der Raw-Software, das auf einem DCP-Profil aufbaut): der Name wie in der Liste (Groß-/Kleinschreibung egal) oder der Pfad einer `.dcp`- bzw. Profil-`.xmp`-Datei; `camera-look`: der Kamera-Look (auch gegen das Profil eines Projekts bei `--from-project`) |
 | `--camera-profiles` | die für die Kamera der Serie installierten Farbprofile auflisten und enden, ohne zu rendern: `lapsewerk --camera-profiles ORDNER` (oder `lapsewerk analyze ORDNER --camera-profiles`) |
+| `--skip-foreign on\|off\|auto` | fremde Fotos in der Serie: aufgenommen zu einer anderen Zeit (anderer Tag, eine andere Aufnahme mit denselben Dateinummern) oder mit einer anderen Kamera oder einem anderen Objektiv. `auto` (Standard): die zeitlich unpassenden werden weggelassen und im Protokoll genannt (`foreign photos: …`), die nur mit anderer Kamera oder anderem Objektiv (ihre Zeit passt, vielleicht gewollt) genannt und behalten; `on`: alle gefundenen weglassen; `off`: alle behalten, nur nennen. Ein weggelassenes Foto zählt nirgends mit (Entflackern, Keyframes, Weißabgleich, Filmlänge), Bildnummern zählen ohne es. `--from-project` übernimmt die Wahl aus der App; ein Projekt aus 0.4.2 oder älter behält sie (`off`, mit Hinweis), weil seine Bildnummern mit ihnen zählen. Hat nur `lapsewerk import` aus 0.4.2 das Projekt angelegt (mit ihnen in der Bildliste), lässt `auto` sie weg und das Protokoll sagt, ab welchem Bild die Nummern kleiner sind als in dieser Liste: Ein Skript aus der Zeit mit `--replace-frames` oder `--brightness` braucht dann `--skip-foreign off`. Als fremd gilt höchstens jedes 20. Foto (mindestens 3); mehr, die abweichen, gelten als zweite Serie: genannt, nie weggelassen. Auch `lapsewerk import` nennt sie und nimmt die weggelassenen nicht ins Projekt auf. Die Originale bleiben unverändert |
 | `--skip-first N` / `--skip-last N` | die ersten / letzten N Fotos des Ordners weglassen (Probeaufnahmen); Bildnummern zählen dann ab dem ersten behaltenen Foto. Lapsewerk schlägt das vor („tip: … test shots?“), wenn Fotos am Anfang oder Ende durch eine lange Pause vom Rest getrennt sind; die App bietet in Schritt 1 „Weglassen“ an |
 | `--reference X,Y,B,H` | Deflicker misst nur in diesem Bildteil |
 | `--size BxH` | Videogröße (Standard 3840×2160) |
@@ -466,6 +521,9 @@ Grenzen: `--size` höchstens 16384 je Seite, 67 Megapixel und 8:1; `--fps` 1 bis
 | `… is left from an earlier render that was killed` | Ein früheres Rendern wurde hart abgebrochen. Die genannte versteckte Datei löschen, wenn kein anderes Rendern läuft. |
 | `video encoder helper: lapsewerk-encode is missing beside the program` | Am Mac: Das Hilfsprogramm zum Video-Schreiben fehlt neben `lapsewerk` (unvollständige oder beschädigte Installation). Lapsewerk neu installieren; auch über einen Link (Homebrew) findet `lapsewerk` es im App-Paket. `--sequence` (TIFF-Bildfolge) geht auch ohne. |
 | `video encoder helper: movies are written on a Mac only` | Videodateien schreibt Lapsewerk nur am Mac (AVFoundation). Überall geht `--sequence` (TIFF-Bildfolge). |
+| `foreign photos: … do not fit the series in time` | Fotos aus einer anderen Aufnahme liegen im Ordner (z. B. gleiche Dateinummern aus einer anderen Nacht). Sie werden weggelassen; `--skip-foreign off` behält sie, besser ist, sie aus dem Ordner zu nehmen. |
+| `foreign photos: N of the M photos … too many to be stray photos` | Mehr als jedes 20. Foto weicht ab (anderer Tag, andere Kamera, anderes Objektiv): eher eine zweite Serie. Sie bleiben im Film; ist das nicht gewollt, die Fotos aus dem Ordner nehmen. |
+| `the project holds N photo(s) that do not belong to the series … saved before Lapsewerk 0.4.3` | `--from-project` mit einem älteren Projekt: die fremden Fotos bleiben drin wie in dessen Video, damit Bildnummern (`--replace-frames`, `--brightness`) dieselben Fotos treffen. Zum Auslassen in der App *Auslassen* wählen (sie rechnet die Nummern um). |
 | `JPEG/TIFF/HEIC beside their raws left out` | Kein Fehler: Bei RAW+JPEG werden nur die Raw-Dateien verwendet. |
 
 ## Für Entwickler: Dateileser prüfen

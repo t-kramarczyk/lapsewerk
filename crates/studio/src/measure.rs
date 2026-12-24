@@ -67,6 +67,9 @@ pub struct Pass {
     /// Each frame's tonal range as LightCraft's Highlights see it (process V18), measured on the
     /// measuring pass's sources; empty for the other passes.
     pub ranges: Vec<Option<FrameRange>>,
+    /// Each frame's mean colour as a*/b* ([`mean_colour`]), for the colour flicker; empty when not
+    /// measured (a pass read back from the analysis file).
+    pub colour: Vec<Option<(f64, f64)>>,
     pub time: Duration,
 }
 
@@ -146,7 +149,7 @@ pub fn keyframe_edits(
             .and_then(|done| done.rendered);
         let plain = rendered
             .ok()
-            .and_then(|r| measure_rendered(&r, &opts, None, None).ok())
+            .and_then(|r| measure_rendered(&r, &opts, None, None, false).ok())
             .and_then(|m| m.0)
             .map(|v| v - offset);
         let effect = match (as_shot.get(k).copied().flatten(), plain) {
@@ -270,6 +273,14 @@ pub fn pass(
         })
         .collect();
     let raw = from_kept(&|k, i| k.raw.get(i).copied().flatten());
+    let colour: Vec<Mutex<Option<(f64, f64)>>> = (0..n)
+        .map(|i| {
+            Mutex::new(
+                kept.filter(|_| keep(i))
+                    .and_then(|(k, _)| k.colour.get(i).copied().flatten()),
+            )
+        })
+        .collect();
     // The tonal ranges come with the measuring pass, on the sources it decodes anyway (they do not
     // depend on the tone curve, contrast, shadows, highlights or exposure left out of it).
     let with_ranges = step == Step::Measure;
@@ -352,24 +363,31 @@ pub fn pass(
                                 *slot = Thumb::from_linear_rgb(data, d.width, d.height, REC2020_LUMINANCE);
                             }
                             let regional = extras.regional.and_then(|r| r.get(i)).map(Vec::as_slice);
-                            measure_rendered(&r, &opts, extras.grid, regional).map(|(v, t, p, c)| {
-                                if let Some(slot) = perceived.get(i)
-                                    && let Ok(mut slot) = slot.lock()
-                                {
-                                    *slot = p;
-                                }
-                                if let Some(slot) = clipped.get(i)
-                                    && let Ok(mut slot) = slot.lock()
-                                {
-                                    *slot = c;
-                                }
-                                if let Some(slot) = tiles.get(i)
-                                    && let Ok(mut slot) = slot.lock()
-                                {
-                                    *slot = t;
-                                }
-                                v
-                            })
+                            measure_rendered(&r, &opts, extras.grid, regional, step == Step::Verify).map(
+                                |(v, t, p, c, ab)| {
+                                    if let Some(slot) = colour.get(i)
+                                        && let Ok(mut slot) = slot.lock()
+                                    {
+                                        *slot = ab;
+                                    }
+                                    if let Some(slot) = perceived.get(i)
+                                        && let Ok(mut slot) = slot.lock()
+                                    {
+                                        *slot = p;
+                                    }
+                                    if let Some(slot) = clipped.get(i)
+                                        && let Ok(mut slot) = slot.lock()
+                                    {
+                                        *slot = c;
+                                    }
+                                    if let Some(slot) = tiles.get(i)
+                                        && let Ok(mut slot) = slot.lock()
+                                    {
+                                        *slot = t;
+                                    }
+                                    v
+                                },
+                            )
                         }
                         Err(e) => Err(e),
                     };
@@ -436,12 +454,23 @@ pub fn pass(
         } else {
             Vec::new()
         },
+        colour: colour
+            .into_iter()
+            .map(|m| m.into_inner().ok().flatten())
+            .collect(),
         time: started.elapsed(),
     })
 }
 
-/// A frame's brightness (log mean), its tiles', its perceived brightness and its share at white.
-type FrameMeasures = (Option<f64>, Vec<Option<f64>>, Option<f64>, Option<f32>);
+/// A frame's brightness (log mean), its tiles', its perceived brightness, its share at white and its
+/// mean colour.
+type FrameMeasures = (
+    Option<f64>,
+    Vec<Option<f64>>,
+    Option<f64>,
+    Option<f32>,
+    Option<(f64, f64)>,
+);
 
 /// The whole frame's brightness and, with a grid, each tile's; `regional` corrections (one per tile)
 /// are applied first.
@@ -450,6 +479,7 @@ fn measure_rendered(
     opts: &MeasureOptions,
     grid: Option<Grid>,
     regional: Option<&[f64]>,
+    colour: bool,
 ) -> Result<FrameMeasures, String> {
     let deep = r.deep.as_ref().ok_or("no float output")?;
     let DeepSamples::F32(data) = &deep.samples else {
@@ -480,7 +510,84 @@ fn measure_rendered(
         deflicker::perceived(view, opts),
         // White in the measuring render (linear, 0..1): burnt out.
         lapsewerk_core::quality::clipped_fraction(view, 0.995),
+        // The colour only where it is reported (verifying): the other passes need none.
+        if colour {
+            mean_colour(data, deep.width, deep.height)
+        } else {
+            None
+        },
     ))
+}
+
+/// The colour of a linear Rec. 2020 frame (interleaved RGB, `width` × `height`) as the eye takes it
+/// in, as a*/b* (CIELAB, D65 white): the frame seen small (blocks of pixels averaged to about 192 on
+/// its long side, as a viewer sees its colour, not its grain), each block's a*/b* averaged, weighted
+/// by how much colour it can show: none near black (below L* 4) or at white (above L* 98), fully
+/// between L* 16 and 90, smoothly in between (so a pixel's noise moving it across a threshold does
+/// not move the mean by a jump). Not scaled up to a mid grey: in a dark, nearly colourless night
+/// frame that scaling made the noise in its few lit pixels look like a colour flicker of almost
+/// 1 ΔE where the video showed about a tenth of that. A frame with almost nothing to weigh is
+/// averaged whole. `None` for an empty frame.
+#[must_use]
+pub fn mean_colour(data: &[f32], width: usize, height: usize) -> Option<(f64, f64)> {
+    const XN: f64 = 0.950_47;
+    const ZN: f64 = 1.088_83;
+    if width == 0 || height == 0 || data.len() < width * height * 3 {
+        return None;
+    }
+    let pixels = data.as_chunks::<3>().0;
+    let block = width.max(height).div_ceil(192).max(1);
+    let f = |v: f64| {
+        if v > 0.008_856 {
+            v.cbrt()
+        } else {
+            7.787 * v + 16.0 / 116.0
+        }
+    };
+    // 0 at `lo`, 1 at `hi` (smoothstep).
+    let ramp = |x: f64, lo: f64, hi: f64| {
+        let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let (mut seen, mut all) = (([0.0_f64; 2], 0.0_f64), ([0.0_f64; 2], 0.0_f64));
+    for by in (0..height).step_by(block) {
+        for bx in (0..width).step_by(block) {
+            let (mut rgb, mut count) = ([0.0_f64; 3], 0_usize);
+            for y in by..(by + block).min(height) {
+                for x in bx..(bx + block).min(width) {
+                    let Some(&p) = pixels.get(y * width + x) else {
+                        continue;
+                    };
+                    if p.iter().all(|v| v.is_finite()) {
+                        for (s, v) in rgb.iter_mut().zip(p) {
+                            *s += f64::from(v);
+                        }
+                        count += 1;
+                    }
+                }
+            }
+            if count == 0 {
+                continue;
+            }
+            let [r, g, b] = rgb.map(|s| (s / count as f64).max(0.0));
+            // Rec. 2020 to XYZ (D65), then L*a*b*.
+            let x = 0.636_958 * r + 0.144_617 * g + 0.168_881 * b;
+            let y = 0.262_700 * r + 0.677_998 * g + 0.059_302 * b;
+            let z = 0.028_073 * g + 1.060_985 * b;
+            let (fx, fy, fz) = (f(x / XN), f(y), f(z / ZN));
+            let (l, a, b) = (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz));
+            let w = ramp(l, 4.0, 16.0) * (1.0 - ramp(l, 90.0, 98.0));
+            seen.0[0] += w * a;
+            seen.0[1] += w * b;
+            seen.1 += w;
+            all.0[0] += a;
+            all.0[1] += b;
+            all.1 += 1.0;
+        }
+    }
+    // Weighed over at least a few dozen blocks' worth, else the whole frame.
+    let (sum, weight) = if seen.1 >= 32.0 { seen } else { all };
+    (weight > 0.0).then(|| (sum[0] / weight, sum[1] / weight))
 }
 
 /// Frame-to-frame jitter: RMS of second differences (a steady trend contributes nothing).
@@ -623,6 +730,36 @@ fn quadratic_at(values: &[Option<f64>], at: usize, half: usize) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frames_colour_is_its_pixels_mean_not_scaled_up() {
+        // A mid grey: no colour.
+        let grey = vec![0.18_f32; 3 * 4096];
+        let (a, b) = mean_colour(&grey, 64, 64).unwrap();
+        assert!(a.abs() < 0.05 && b.abs() < 0.05, "{a} {b}");
+        // A dark night frame, nearly colourless, its noise a little blue on one frame and a little
+        // yellow on the next: scaled up to a mid grey this read as a colour flicker of several ΔE,
+        // as the eye sees it a few hundredths.
+        let night = |blue: f32| {
+            (0..4096)
+                .flat_map(|i| {
+                    let v = 0.003 + 0.000_5 * ((i % 7) as f32 / 7.0);
+                    [v, v, v * (1.0 + blue)]
+                })
+                .collect::<Vec<f32>>()
+        };
+        let (a1, b1) = mean_colour(&night(0.05), 64, 64).unwrap();
+        let (a2, b2) = mean_colour(&night(-0.05), 64, 64).unwrap();
+        let moved = (a1 - a2).hypot(b1 - b2);
+        assert!(moved < 0.5, "{moved}");
+        // The same frame brighter (L* above 8): its colour shows, as it would in the video.
+        let lit = |blue: f32| night(blue).iter().map(|v| v * 40.0).collect::<Vec<f32>>();
+        let (a1, b1) = mean_colour(&lit(0.05), 64, 64).unwrap();
+        let (a2, b2) = mean_colour(&lit(-0.05), 64, 64).unwrap();
+        assert!((a1 - a2).hypot(b1 - b2) > moved * 3.0);
+        assert!(mean_colour(&[], 0, 0).is_none());
+        assert!(mean_colour(&grey, 65, 64).is_none(), "too short for its size");
+    }
 
     #[test]
     fn each_knee_s_swell_is_named() {

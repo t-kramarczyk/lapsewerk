@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex};
 
 use lapsewerk_core::exposure::Exposure;
 use lapsewerk_core::keyframes::{self, Curves, Interpolation, Keyframe};
-use lapsewerk_core::sequence::Frame;
+use lapsewerk_core::sequence::{Frame, Shot};
+use lapsewerk_core::whitebalance::{self, WbSmooth};
 pub mod calibrate;
 pub mod camera_profile;
 pub mod lens_db;
@@ -334,6 +335,9 @@ pub struct Sequence {
     hs_ranges: Vec<Option<FrameRange>>,
     /// Whether the last plan's keyframes were edited in another raw editor ([`DEEP_SHADOWS`]).
     edited_elsewhere: std::sync::atomic::AtomicBool,
+    /// How the white balance is smoothed over the frames, and the smoothing's Gaussian width in
+    /// frames ([`Self::set_wb_smooth`]).
+    wb_smooth: (WbSmooth, f64),
 }
 
 impl Sequence {
@@ -426,6 +430,7 @@ impl Sequence {
             profile_as_shot: Mutex::new(BTreeMap::new()),
             hs_ranges: Vec::new(),
             edited_elsewhere: std::sync::atomic::AtomicBool::new(false),
+            wb_smooth: (WbSmooth::Auto, whitebalance::sigma_for_fps(25.0)),
         })
     }
 
@@ -653,6 +658,44 @@ impl Sequence {
     #[must_use]
     pub fn lens_vignette(&self) -> bool {
         self.lens_vignette
+    }
+
+    /// How [`Self::plan`] smooths the white balance over the frames (`--wb-smooth`), for a video of
+    /// `fps` frames a second (the smoothing reaches over about two seconds of it). Set before the plan
+    /// is made.
+    pub fn set_wb_smooth(&mut self, how: WbSmooth, fps: f64) {
+        self.wb_smooth = (how, whitebalance::sigma_for_fps(fps));
+    }
+
+    /// How the white balance is smoothed ([`Self::set_wb_smooth`]).
+    #[must_use]
+    pub fn wb_smooth(&self) -> WbSmooth {
+        self.wb_smooth.0
+    }
+
+    /// The video's rate of photos changed (another frame rate chosen, in-between frames): the
+    /// smoothing reaches over about two seconds of `fps` from now on ([`Self::set_wb_smooth`], the
+    /// way it smooths kept). Whether `plan`, made before, smoothed the white balance over another
+    /// span: then it must be made again ([`Self::plan`]) before it is rendered. A plan the smoothing
+    /// left alone (steady, or off) holds whatever the rate.
+    pub fn set_wb_rate(&mut self, fps: f64, plan: &DevelopPlan) -> bool {
+        self.wb_smooth.1 = whitebalance::sigma_for_fps(fps);
+        plan.wb
+            .as_ref()
+            .is_some_and(|w| (w.sigma - self.wb_smooth.1).abs() > 1e-9)
+    }
+
+    /// Whether `frame`'s white balance follows the camera: "as shot" or "auto" in its settings (or no
+    /// sidecar), not set by hand. Such a keyframe's white is the camera's choice on that photo, which
+    /// the white balance smoothing may move; one set by hand stays exactly as set.
+    #[must_use]
+    pub fn wb_follows_camera(&self, frame: usize) -> bool {
+        let Ok(id) = self.photo(frame) else {
+            return false;
+        };
+        self.session
+            .develop_of(id)
+            .is_none_or(|d| matches!(d.wb.mode, WbMode::AsShot | WbMode::Auto))
     }
 
     /// The camera of the series (its first frame's maker and model, as the catalog has them; empty
@@ -887,6 +930,10 @@ impl Sequence {
         if d.wb.mode == WbMode::AsShot {
             d.wb.temp = info.as_shot_temp;
             d.wb.tint = info.as_shot_tint;
+            if let Some((temp, tint)) = test_wb_jitter(frame, self.len()) {
+                d.wb.temp += temp;
+                d.wb.tint += tint;
+            }
         }
         d.wb.mode = WbMode::Custom;
         Ok(d)
@@ -1035,6 +1082,21 @@ impl Sequence {
                 self.sidecar(f)
                     .and_then(|p| std::fs::read_to_string(p).ok())
                     .is_some_and(|t| t.contains("lc:settings") && has_crs_settings(&t))
+            })
+            .collect()
+    }
+
+    /// Keyframes whose sidecar holds nothing but the camera's white balance ("As Shot" or "Auto", as
+    /// raw editors write it for a photo nobody edited): not edited, they set no look and no brightness;
+    /// only the white balance smoothing counts them (they follow the camera).
+    #[must_use]
+    pub fn camera_only_keyframes(&self) -> Vec<usize> {
+        self.keyframe_frames()
+            .into_iter()
+            .filter(|&f| {
+                self.sidecar(f)
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .is_some_and(|t| camera_only(&t))
             })
             .collect()
     }
@@ -1277,7 +1339,25 @@ impl Sequence {
     /// # Errors
     /// When the keyframes cannot be interpolated.
     pub fn plan(&self, mode: Interpolation) -> Result<DevelopPlan, Error> {
-        self.plan_of(mode, self.keyframe_frames())
+        let mut plan = self.plan_of(mode, self.keyframe_frames())?;
+        self.smooth_white_balance(&mut plan);
+        Ok(plan)
+    }
+
+    /// The white balance of `plan` smoothed over the frames ([`whitebalance::smooth`]), as
+    /// [`Self::set_wb_smooth`] says: where keyframes follow the camera's white balance ("as shot" on
+    /// every photo of a camera on auto white balance) it changes from frame to frame, a flicker in
+    /// colour. Keyframes set by hand keep their white exactly. Nothing changes without a keyframe
+    /// that follows the camera, and in `Auto` while the white balance is steady (keyframes blended
+    /// smoothly): those plans stay as they were.
+    fn smooth_white_balance(&self, plan: &mut DevelopPlan) {
+        let (how, sigma) = self.wb_smooth;
+        if how == WbSmooth::Off {
+            return;
+        }
+        let (follow, anchors): (Vec<usize>, Vec<usize>) =
+            plan.keyframes.iter().partition(|&&k| self.wb_follows_camera(k));
+        plan.wb = smooth_wb_curves(&mut plan.curves, follow.len(), &anchors, how, sigma);
     }
 
     /// Auto transition: the keyframes in `fill` (made, but never edited)
@@ -1480,6 +1560,7 @@ impl Sequence {
             curves,
             look: Vec::new(),
             crop_fit: None,
+            wb: None,
         })
     }
 
@@ -1687,6 +1768,196 @@ fn identical_earlier(path: &Path, paths: &[PathBuf]) -> Option<PathBuf> {
         .cloned()
 }
 
+/// The white balance's temperature and tint as control ids (the keyframes' curves).
+const TEMP: &str = "wb.temp";
+const TINT: &str = "wb.tint";
+
+/// What the white balance smoothing did to a plan ([`DevelopPlan::wb_smoothed`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WbReport {
+    /// Keyframes whose white balance follows the camera (moved by the smoothing).
+    pub frames_following: usize,
+    /// Keyframes whose white balance is set by hand (kept exactly).
+    pub anchors: usize,
+    /// The smoothing's Gaussian width, frames.
+    pub sigma: f64,
+    /// Frame-to-frame jitter (RMS of second differences) of the temperature (mired; with a relative
+    /// white balance its own units) and the tint, before and after.
+    pub jitter_before: (f64, f64),
+    pub jitter_after: (f64, f64),
+    /// Whether the temperature is in kelvin (raw files).
+    pub kelvin: bool,
+    /// The largest change on any frame: temperature (kelvin or relative units), tint.
+    pub largest_change: (f64, f64),
+    /// The colour flicker a grey shows from these white balances alone (RMS of second differences
+    /// of its a*/b*, as ΔE), before and after; kelvin only.
+    pub grey: Option<(f64, f64)>,
+}
+
+/// The colour flicker (ΔE, RMS of the second differences of a*/b*) a mid grey shows when the frames
+/// are developed with the white balances `temp`/`tint` (kelvin) under one unchanging light: each
+/// frame adapts the light's white (the series' median setting) by its own setting (Bradford), as a
+/// white balance does.
+fn grey_flicker(temp: &[f64], tint: &[f64]) -> f64 {
+    use lightcraft_color::cct::temp_tint_to_xy;
+    let median = |v: &[f64]| lapsewerk_core::smooth::median(v).unwrap_or(5000.0);
+    let xyz = |t: f64, g: f64| {
+        let p = temp_tint_to_xy(t, g);
+        let y = p.y.max(1e-6);
+        [p.x / y, 1.0, (1.0 - p.x - p.y) / y]
+    };
+    let light = xyz(median(temp), lapsewerk_core::smooth::median(tint).unwrap_or(0.0));
+    const BRADFORD: [[f64; 3]; 3] = [
+        [0.8951, 0.2664, -0.1614],
+        [-0.7502, 1.7135, 0.0367],
+        [0.0389, -0.0685, 1.0296],
+    ];
+    const D50: [f64; 3] = [0.9642, 1.0, 0.8249];
+    let mul = |m: &[[f64; 3]; 3], v: [f64; 3]| {
+        let row = |r: &[f64; 3]| r[0] * v[0] + r[1] * v[1] + r[2] * v[2];
+        [row(&m[0]), row(&m[1]), row(&m[2])]
+    };
+    let cone_d50 = mul(&BRADFORD, D50);
+    let cone_light = mul(&BRADFORD, light);
+    let f = |x: f64| {
+        if x > 0.008_856 {
+            x.cbrt()
+        } else {
+            7.787 * x + 16.0 / 116.0
+        }
+    };
+    let ab: Vec<(f64, f64)> = temp
+        .iter()
+        .zip(tint)
+        .map(|(&t, &g)| {
+            let cone_set = mul(&BRADFORD, xyz(t, g));
+            // The light's cone response scaled by D50 over the setting's white, back to XYZ.
+            let c = [
+                cone_light[0] * cone_d50[0] / cone_set[0],
+                cone_light[1] * cone_d50[1] / cone_set[1],
+                cone_light[2] * cone_d50[2] / cone_set[2],
+            ];
+            let x = invert3(&BRADFORD, c);
+            // A mid grey (18 %).
+            let (fx, fy, fz) = (
+                f(0.18 * x[0] / D50[0]),
+                f(0.18 * x[1] / D50[1]),
+                f(0.18 * x[2] / D50[2]),
+            );
+            (500.0 * (fx - fy), 200.0 * (fy - fz))
+        })
+        .collect();
+    let a: Vec<f64> = ab.iter().map(|v| v.0).collect();
+    let b: Vec<f64> = ab.iter().map(|v| v.1).collect();
+    whitebalance::jitter(&a).hypot(whitebalance::jitter(&b))
+}
+
+/// `m⁻¹ · v` for a 3 × 3 matrix (Cramer's rule); zeros for a singular one.
+fn invert3(m: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    let det3 = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| {
+        a[0] * (b[1] * c[2] - b[2] * c[1]) - b[0] * (a[1] * c[2] - a[2] * c[1])
+            + c[0] * (a[1] * b[2] - a[2] * b[1])
+    };
+    let [r0, r1, r2] = m;
+    let (c0, c1, c2) = (
+        [r0[0], r1[0], r2[0]],
+        [r0[1], r1[1], r2[1]],
+        [r0[2], r1[2], r2[2]],
+    );
+    let det = det3(c0, c1, c2);
+    if det.abs() < 1e-12 {
+        return [0.0; 3];
+    }
+    [
+        det3(v, c1, c2) / det,
+        det3(c0, v, c2) / det,
+        det3(c0, c1, v) / det,
+    ]
+}
+
+/// A test's stand-in for a camera on auto white balance: `LAPSEWERK_TEST_WB_JITTER=K,TINT,SEED[,DRIFT]`
+/// moves every "as shot" white balance by a random amount up to ±K kelvin and ±TINT, the same for
+/// a frame on every run (from SEED), plus DRIFT kelvin spread evenly from the first frame to the last
+/// (an auto white balance following a sunset). For measuring the white balance smoothing on real
+/// photos; unset (always, outside such tests) it does nothing.
+fn test_wb_jitter(frame: usize, frames: usize) -> Option<(f64, f64)> {
+    static SET: std::sync::OnceLock<Option<[f64; 4]>> = std::sync::OnceLock::new();
+    let [k, tint, seed, drift] = (*SET.get_or_init(|| {
+        let text = std::env::var("LAPSEWERK_TEST_WB_JITTER").ok()?;
+        let v: Vec<f64> = text.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+        match v.as_slice() {
+            [k, t, s] => Some([*k, *t, *s, 0.0]),
+            [k, t, s, d] => Some([*k, *t, *s, *d]),
+            _ => None,
+        }
+    }))?;
+    let unit = |salt: u64| {
+        // SplitMix64 of the seed, the frame and which value: -1..1.
+        let mut z = (seed as u64)
+            .wrapping_add((frame as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+            .wrapping_add(salt);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        (z >> 11) as f64 / (1_u64 << 53) as f64 * 2.0 - 1.0
+    };
+    let along = frame as f64 / frames.saturating_sub(1).max(1) as f64;
+    Some((k * unit(1) + drift * along, tint * unit(2)))
+}
+
+/// The white balance curves (`wb.temp`, `wb.tint`) in `curves` smoothed over the frames, as
+/// [`Sequence::smooth_white_balance`] says: `follow` keyframes follow the camera, `anchors` (set by
+/// hand) keep their values. What it did, or `None` (and `curves` untouched) when nothing was to do.
+fn smooth_wb_curves(
+    curves: &mut Curves,
+    follow: usize,
+    anchors: &[usize],
+    how: WbSmooth,
+    sigma: f64,
+) -> Option<WbReport> {
+    if how == WbSmooth::Off || follow == 0 {
+        return None;
+    }
+    let (temp, tint) = (curves.get(TEMP)?, curves.get(TINT)?);
+    if temp.len() < 3 || temp.len() != tint.len() {
+        return None;
+    }
+    // Kelvin (raw files) is smoothed in mired; a relative white balance (developed pictures) as it is.
+    let kelvin = temp.iter().all(|t| t.is_finite() && *t > 1000.0);
+    let along: Vec<f64> = if kelvin {
+        temp.iter().map(|t| whitebalance::mired(*t)).collect()
+    } else {
+        temp.clone()
+    };
+    let before = (whitebalance::jitter(&along), whitebalance::jitter(tint));
+    let steady = before.0 < whitebalance::STEADY_MIRED && before.1 < whitebalance::STEADY_TINT;
+    if (how == WbSmooth::Auto && steady) || (before.0 < 1e-9 && before.1 < 1e-9) {
+        return None;
+    }
+    let smoothed = whitebalance::smooth(&along, anchors, sigma);
+    let new_temp: Vec<f64> = if kelvin {
+        smoothed.iter().map(|m| whitebalance::mired(*m)).collect()
+    } else {
+        smoothed.clone()
+    };
+    let new_tint = whitebalance::smooth(tint, anchors, sigma);
+    let largest = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max);
+    let grey = kelvin.then(|| (grey_flicker(temp, tint), grey_flicker(&new_temp, &new_tint)));
+    let report = WbReport {
+        frames_following: follow,
+        anchors: anchors.len(),
+        sigma,
+        jitter_before: before,
+        jitter_after: (whitebalance::jitter(&smoothed), whitebalance::jitter(&new_tint)),
+        kelvin,
+        largest_change: (largest(temp, &new_temp), largest(tint, &new_tint)),
+        grey,
+    };
+    curves.insert(TEMP.to_owned(), new_temp);
+    curves.insert(TINT.to_owned(), new_tint);
+    Some(report)
+}
+
 /// Every frame's develop settings, from [`Sequence::plan`].
 #[derive(Debug, Clone)]
 pub struct DevelopPlan {
@@ -1698,6 +1969,8 @@ pub struct DevelopPlan {
     look: Vec<(String, f64)>,
     /// The video's aspect and the photos' size as shown ([`DevelopPlan::with_crop_fit`]).
     crop_fit: Option<(f64, (f64, f64))>,
+    /// What the white balance smoothing did ([`Sequence::set_wb_smooth`]); `None`: nothing.
+    wb: Option<WbReport>,
 }
 
 impl DevelopPlan {
@@ -1705,6 +1978,12 @@ impl DevelopPlan {
     #[must_use]
     pub fn keyframes(&self) -> &[usize] {
         &self.keyframes
+    }
+
+    /// What the white balance smoothing did to this plan; `None` when it changed nothing.
+    #[must_use]
+    pub fn wb_smoothed(&self) -> Option<&WbReport> {
+        self.wb.as_ref()
     }
 
     /// The plan with `look` (control id, value) added to every frame's settings: a look for a
@@ -2221,6 +2500,120 @@ pub fn exact_exposure(path: &Path) -> Option<Exposure> {
     })
 }
 
+/// When and with what each photo was taken, from its EXIF ([`lapsewerk_core::sequence::Shot`]),
+/// read before the photos are opened (to find photos that do not belong to the series,
+/// [`lapsewerk_core::sequence::foreign`]). Several files are read at once; a file without EXIF
+/// gives an empty `Shot`.
+#[must_use]
+pub fn shots(paths: &[PathBuf]) -> Vec<Shot> {
+    let workers = std::thread::available_parallelism()
+        .map_or(4, std::num::NonZero::get)
+        .clamp(1, 8);
+    let chunk = paths.len().div_ceil(workers).max(1);
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = paths
+            .chunks(chunk)
+            .map(|part| scope.spawn(move || part.iter().map(|p| shot(p)).collect::<Vec<Shot>>()))
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    })
+}
+
+/// One photo's [`Shot`]: the start of the file first (where raws keep their EXIF), more only when
+/// that holds no capture time.
+fn shot(path: &Path) -> Shot {
+    use std::io::Read;
+    let read = |limit: Option<u64>| -> Option<Vec<u8>> {
+        let file = std::fs::File::open(path).ok()?;
+        let mut bytes = Vec::new();
+        match limit {
+            Some(n) => file.take(n).read_to_end(&mut bytes).ok()?,
+            None => (&file).read_to_end(&mut bytes).ok()?,
+        };
+        Some(bytes)
+    };
+    let of = |bytes: &[u8]| -> Option<Shot> {
+        let m = lightcraft_meta::try_extract(bytes).ok()?;
+        let captured_ms = m.capture_time.as_ref().and_then(|t| parse_local_ms(&t.to_iso()));
+        let text = |s: Option<String>| s.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        let camera = match (text(m.make), text(m.model)) {
+            (Some(make), Some(model)) if model.to_lowercase().starts_with(&make.to_lowercase()) => {
+                Some(model)
+            }
+            (Some(make), Some(model)) => Some(format!("{make} {model}")),
+            (a, b) => a.or(b),
+        };
+        Some(Shot {
+            captured_ms,
+            camera,
+            serial: text(m.serial_number),
+            lens: text(m.lens_model),
+        })
+        .filter(|s| s.captured_ms.is_some())
+    };
+    // A file shorter than what was asked for was read whole: no use reading more.
+    for limit in [Some(SHOT_BYTES), Some(HEADER_BYTES), None] {
+        let Some(bytes) = read(limit) else { break };
+        if let Some(s) = of(&bytes) {
+            return s;
+        }
+        if limit.is_none_or(|n| (bytes.len() as u64) < n) {
+            break;
+        }
+    }
+    Shot::default()
+}
+
+/// A JPEG's bytes with an EXIF block giving `when` (`YYYY:MM:DD HH:MM:SS`) as its capture time and
+/// `model` as its camera: test series with times of their own.
+#[doc(hidden)]
+#[must_use]
+pub fn jpeg_taken_at(jpeg: &[u8], when: &str, model: &str) -> Vec<u8> {
+    let ascii = |s: &str| {
+        let mut b = s.as_bytes().to_vec();
+        b.push(0);
+        b
+    };
+    let (when, model) = (ascii(when), ascii(model));
+    let u16le = |v: usize| u16::try_from(v).unwrap_or(u16::MAX).to_le_bytes();
+    let u32le = |v: usize| u32::try_from(v).unwrap_or(u32::MAX).to_le_bytes();
+    // IFD0 (model, the EXIF IFD) at 8, the EXIF IFD (capture time) after it, then the texts.
+    let exif_ifd = 8 + 2 + 2 * 12 + 4;
+    let when_at = exif_ifd + 2 + 12 + 4;
+    let model_at = when_at + when.len();
+    let mut tiff: Vec<u8> = b"II*\0".to_vec();
+    tiff.extend(u32le(8));
+    let entry = |tiff: &mut Vec<u8>, tag: u16, kind: u16, count: usize, value: usize| {
+        tiff.extend(tag.to_le_bytes());
+        tiff.extend(kind.to_le_bytes());
+        tiff.extend(u32le(count));
+        tiff.extend(u32le(value));
+    };
+    tiff.extend(u16le(2));
+    entry(&mut tiff, 0x0110, 2, model.len(), model_at);
+    entry(&mut tiff, 0x8769, 4, 1, exif_ifd);
+    tiff.extend(u32le(0));
+    tiff.extend(u16le(1));
+    entry(&mut tiff, 0x9003, 2, when.len(), when_at);
+    tiff.extend(u32le(0));
+    tiff.extend(&when);
+    tiff.extend(&model);
+    let mut app1 = b"Exif\0\0".to_vec();
+    app1.extend(tiff);
+    let mut out = jpeg.get(..2).unwrap_or_default().to_vec();
+    out.extend([0xFF, 0xE1]);
+    out.extend(u16::try_from(app1.len() + 2).unwrap_or(u16::MAX).to_be_bytes());
+    out.extend(app1);
+    out.extend(jpeg.get(2..).unwrap_or_default());
+    out
+}
+
+/// Bytes read first for [`shot`]: a raw's EXIF sits in its first few hundred kilobytes.
+const SHOT_BYTES: u64 = 512 << 10;
+
 /// Whether a TIFF-based raw (ARW, NEF, DNG, CR2, ORF, RW2, PEF …) is cut short: its image data
 /// (strips or tiles, and the embedded preview) reach past the end of the file. Only IFD0's chain and
 /// its sub-IFDs are read; a file that is not TIFF-based, or not read cleanly, is not called cut short.
@@ -2481,7 +2874,45 @@ pub const DEEP_SHADOWS: f32 = 2.0;
 /// Whether a sidecar's develop settings are another raw editor's (crs values and no LightCraft settings,
 /// which win when both are there).
 fn edited_elsewhere(text: &str) -> bool {
-    has_crs_settings(text) && !text.contains("lc:settings")
+    has_crs_settings(text) && !text.contains("lc:settings") && !camera_only(text)
+}
+
+/// Whether a sidecar holds nothing but the camera's own white balance ("As Shot" or "Auto") beside the
+/// namespace and version marks, as raw editors write it for a photo nobody edited: it sets no look and
+/// no brightness, its frame only follows the camera's white balance (which the smoothing may move).
+fn camera_only(text: &str) -> bool {
+    const MARKS: [&str; 3] = ["Version", "ProcessVersion", "HasSettings"];
+    if text.contains("lc:settings") || !text.contains("xmlns:crs") {
+        return false;
+    }
+    text.match_indices("crs:").all(|(at, _)| {
+        if text
+            .get(..at)
+            .is_some_and(|before| before.ends_with("xmlns:") || before.ends_with("</"))
+        {
+            return true;
+        }
+        let rest = text.get(at + 4..).unwrap_or("");
+        let name: String = rest.chars().take_while(char::is_ascii_alphanumeric).collect();
+        if name.is_empty() || MARKS.contains(&name.as_str()) {
+            return true;
+        }
+        if name != "WhiteBalance" {
+            return false;
+        }
+        // As an attribute (crs:WhiteBalance="As Shot") or an element (<crs:WhiteBalance>As Shot<).
+        let after = rest.get(name.len()..).unwrap_or("").trim_start();
+        let value = if let Some(v) = after.strip_prefix('=') {
+            let v = v.trim_start();
+            v.chars()
+                .next()
+                .filter(|q| *q == '"' || *q == '\'')
+                .and_then(|q| v.get(1..)?.split(q).next())
+        } else {
+            after.strip_prefix('>').and_then(|v| v.split('<').next())
+        };
+        matches!(value.map(str::trim), Some("As Shot" | "Auto"))
+    })
 }
 
 /// Whether an XMP text holds crs develop values (as other raw editors write them) (`crs:Exposure2012="…"` as an
@@ -2723,6 +3154,28 @@ mod tests {
         )));
         assert!(super::has_crs_settings("<crs:Temperature>5600</crs:Temperature>"));
         assert!(!super::has_crs_settings("<lc:settings>{}</lc:settings>"));
+        // Only the camera's white balance (as shot / auto) beside the marks: nothing edited.
+        let as_shot = r#"<rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   crs:Version="15.0" crs:ProcessVersion="11.0" crs:WhiteBalance="As Shot" crs:HasSettings="True"/>"#;
+        assert!(super::camera_only(as_shot));
+        assert!(!super::edited_elsewhere(as_shot));
+        assert!(super::camera_only(
+            r#"<x xmlns:crs="c"><crs:WhiteBalance>Auto</crs:WhiteBalance></x>"#
+        ));
+        assert!(super::camera_only(r#"<x xmlns:crs="c" crs:Version="15.0"/>"#));
+        assert!(!super::camera_only(&as_shot.replace("As Shot", "Daylight")));
+        assert!(!super::camera_only(&as_shot.replace(
+            "crs:HasSettings",
+            "crs:Exposure2012=\"+0.50\" crs:HasSettings"
+        )));
+        assert!(super::edited_elsewhere(&as_shot.replace(
+            "crs:HasSettings",
+            "crs:Temperature=\"5600\" crs:HasSettings"
+        )));
+        assert!(!super::camera_only(&format!(
+            "{as_shot}<lc:settings>{{}}</lc:settings>"
+        )));
+        assert!(!super::camera_only("<x/>"));
     }
 
     use super::*;
@@ -3397,6 +3850,99 @@ mod tests {
         let _ = std::fs::remove_dir_all(paths[0].parent().unwrap());
     }
 
+    /// White balance curves: a camera's auto white balance (a slow drift, jitter on top) or steady.
+    fn wb_curves(n: usize, jitter: f64) -> Curves {
+        let mut s = 7_u64;
+        let mut unit = || {
+            s = s
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (s >> 11) as f64 / (1_u64 << 53) as f64 * 2.0 - 1.0
+        };
+        let temp = (0..n)
+            .map(|i| 5500.0 - 1200.0 * i as f64 / n as f64 + 150.0 * jitter * unit())
+            .collect();
+        let tint = (0..n).map(|_| 5.0 + 3.0 * jitter * unit()).collect();
+        Curves::from([(TEMP.to_owned(), temp), (TINT.to_owned(), tint)])
+    }
+
+    #[test]
+    fn the_white_balance_is_smoothed_only_where_it_jumps() {
+        let sigma = whitebalance::sigma_for_fps(25.0);
+        // Jumping: smoothed, the keyframe set by hand kept exactly.
+        let mut c = wb_curves(300, 1.0);
+        let before = c.clone();
+        let w = smooth_wb_curves(&mut c, 299, &[150], WbSmooth::Auto, sigma).unwrap();
+        assert!(w.jitter_after.0 < w.jitter_before.0 / 10.0 && w.jitter_after.1 < w.jitter_before.1 / 10.0);
+        assert!(w.grey.is_some_and(|(a, b)| b < a / 10.0));
+        for id in [TEMP, TINT] {
+            assert_eq!(c[id][150], before[id][150]);
+        }
+        // The slow drift stays: the first and last frames still 1200 K apart, about.
+        let span = c[TEMP][0] - c[TEMP][299];
+        assert!((span - 1200.0).abs() < 150.0, "{span}");
+        // Steady (the keyframes blended smoothly): left as it is, unless asked.
+        let mut steady = wb_curves(300, 0.0);
+        let untouched = steady.clone();
+        assert!(smooth_wb_curves(&mut steady, 2, &[], WbSmooth::Auto, sigma).is_none());
+        assert_eq!(steady, untouched);
+        assert!(smooth_wb_curves(&mut steady, 2, &[], WbSmooth::Off, sigma).is_none());
+        // No keyframe follows the camera: every white set by hand, nothing to smooth.
+        let mut c = wb_curves(300, 1.0);
+        assert!(smooth_wb_curves(&mut c, 0, &[0, 299], WbSmooth::On, sigma).is_none());
+    }
+
+    #[test]
+    fn the_white_balance_smoothing_follows_the_frame_rate() {
+        // About two seconds of video either way: twice the frames at 50 fps as at 25.
+        let (s25, s50) = (
+            whitebalance::sigma_for_fps(25.0),
+            whitebalance::sigma_for_fps(50.0),
+        );
+        assert!((s50 - 2.0 * s25).abs() < 1e-9, "{s25} {s50}");
+        let at = |sigma: f64| {
+            let mut c = wb_curves(300, 1.0);
+            let w = smooth_wb_curves(&mut c, 300, &[], WbSmooth::Auto, sigma).unwrap();
+            (c, w)
+        };
+        let ((c25, w25), (c50, w50)) = (at(s25), at(s50));
+        assert_ne!(c25[TEMP], c50[TEMP], "another rate, another smoothing");
+        assert!(w50.jitter_after.0 < w25.jitter_after.0);
+        // A plan made for 25 fps is made again for another rate, not for its own.
+        let plan = |wb| DevelopPlan {
+            keyframes: vec![0],
+            bases: Vec::new(),
+            curves: c25.clone(),
+            look: Vec::new(),
+            crop_fit: None,
+            wb,
+        };
+        let smoothed = plan(Some(w25));
+        let paths = frames("wb-rate", 3);
+        let mut seq = Sequence::open(&paths).unwrap();
+        seq.set_wb_smooth(WbSmooth::Auto, 25.0);
+        assert!(!seq.set_wb_rate(25.0, &smoothed));
+        assert!(seq.set_wb_rate(50.0, &smoothed));
+        assert!(seq.set_wb_rate(24.0, &smoothed));
+        assert!((seq.wb_smooth.1 - whitebalance::sigma_for_fps(24.0)).abs() < 1e-12);
+        assert_eq!(seq.wb_smooth(), WbSmooth::Auto, "the way it smooths is kept");
+        // Nothing smoothed: the plan holds at any rate.
+        assert!(!seq.set_wb_rate(50.0, &plan(None)));
+        let _ = w50;
+        let _ = std::fs::remove_dir_all(paths[0].parent().unwrap());
+    }
+
+    #[test]
+    fn a_white_balance_set_by_hand_is_kept() {
+        let paths = frames("wb-by-hand", 3);
+        let mut seq = Sequence::open(&paths).unwrap();
+        assert!(seq.wb_follows_camera(1));
+        let d = seq.settings(0).unwrap();
+        seq.save_keyframe(0, d).unwrap();
+        assert!(!seq.wb_follows_camera(0));
+        let _ = std::fs::remove_dir_all(paths[0].parent().unwrap());
+    }
+
     #[test]
     fn a_damaged_sidecar_is_told() {
         let paths = frames("unreadable-sidecar", 3);
@@ -3502,6 +4048,7 @@ mod tests {
             curves: Curves::default(),
             look: Vec::new(),
             crop_fit: None,
+            wb: None,
         }
         .with_crop_fit(9.0 / 16.0, (6000, 4000));
         assert!(plan.settings(0, 0.0).crop.geometry.is_identity());
@@ -3519,6 +4066,25 @@ mod tests {
         // Not TIFF: not judged.
         std::fs::write(&p, b"FUJIFILMCCD-RAW 0201").unwrap();
         assert!(!cut_short(&p));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shots_read_when_and_with_what_before_opening() {
+        let dir = std::env::temp_dir().join(format!("lapsewerk-shots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let jpeg = include_bytes!("../tests/data/frame.jpg");
+        let a = dir.join("a.jpg");
+        let b = dir.join("b.jpg");
+        std::fs::write(&a, jpeg_taken_at(jpeg, "2025:01:19 18:36:17", "ILCE-6400")).unwrap();
+        std::fs::write(&b, jpeg).unwrap();
+        let got = shots(&[a, b]);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].captured_ms, parse_local_ms("2025-01-19T18:36:17"));
+        assert_eq!(got[0].camera.as_deref(), Some("ILCE-6400"));
+        // No EXIF: nothing known, nothing guessed.
+        assert_eq!(got[1], Shot::default());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

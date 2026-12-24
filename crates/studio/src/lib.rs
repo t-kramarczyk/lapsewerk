@@ -9,16 +9,19 @@
 pub mod cache;
 pub mod dust;
 pub mod export;
+pub mod foreign;
 pub mod measure;
 pub mod stage;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+pub use foreign::SkipForeign;
 use lapsewerk_core::deflicker::{self, DeflickerParams, Rect};
 use lapsewerk_core::exposure::{self, StepCheck, StepGrid};
 use lapsewerk_core::keyframes::Interpolation;
 use lapsewerk_core::sequence;
+pub use lapsewerk_core::whitebalance::WbSmooth;
 use lapsewerk_develop::{DevelopPlan, OneLook, Sequence};
 use lapsewerk_video::VideoSettings;
 
@@ -301,6 +304,9 @@ pub struct OpenSettings {
     /// The camera look asked for by name (`--camera-profile camera-look`, over a project's
     /// profile): the log says so instead of "no profile chosen".
     pub camera_look_asked: bool,
+    /// How the white balance is smoothed over the frames (`--wb-smooth`), and the video's frame rate
+    /// (the smoothing reaches over about two seconds of it).
+    pub wb_smooth: (WbSmooth, f64),
 }
 
 impl Default for OpenSettings {
@@ -311,6 +317,7 @@ impl Default for OpenSettings {
             lens_vignette: false,
             camera_profile: None,
             camera_look_asked: false,
+            wb_smooth: (WbSmooth::Auto, 25.0),
         }
     }
 }
@@ -327,6 +334,7 @@ pub fn open(
 ) -> Result<(Sequence, DevelopPlan), String> {
     let mut seq = Sequence::open(files).map_err(|e| e.to_string())?;
     seq.set_lens_vignette(opts.lens_vignette);
+    seq.set_wb_smooth(opts.wb_smooth.0, opts.wb_smooth.1);
     match &opts.camera_profile {
         Some(path) => {
             let p = seq.use_camera_profile(path).map_err(|e| e.to_string())?;
@@ -454,7 +462,79 @@ pub fn open(
         seq.repair_samples(defects);
     }
     let plan = seq.plan(Interpolation::Smooth).map_err(|e| e.to_string())?;
+    if let Some(line) = white_balance_words(&seq, &plan) {
+        rep.note(&line);
+    }
     Ok((seq, plan))
+}
+
+/// The log's `white balance:` line: what the smoothing did (see [`Sequence::set_wb_smooth`]), or,
+/// switched off, that the white balance changes from frame to frame. `None` while it is steady.
+#[must_use]
+pub fn white_balance_words(seq: &Sequence, plan: &DevelopPlan) -> Option<String> {
+    if let Some(w) = plan.wb_smoothed() {
+        let unit = if w.kelvin { "mired" } else { "(relative)" };
+        let grey = w.grey.map_or_else(String::new, |(a, b)| {
+            format!("; a grey would flicker {a:.2} -> {b:.2} delta E from these values alone")
+        });
+        let anchors = if w.anchors > 0 {
+            format!(", {} set by hand kept exactly", w.anchors)
+        } else {
+            String::new()
+        };
+        return Some(format!(
+            "white balance: the camera's own changes from photo to photo ({} keyframe(s) follow the camera{anchors}): smoothed over about {:.0} s of video ({:.1} photos each side); frame-to-frame jitter {:.2} -> {:.2} {unit} in temperature, {:.2} -> {:.2} in tint{grey}; no photo moved more than {:.0}{} and {:.1} tint (--wb-smooth off keeps each photo's own)",
+            w.frames_following,
+            lapsewerk_core::whitebalance::WINDOW_SECONDS,
+            2.0 * w.sigma,
+            w.jitter_before.0,
+            w.jitter_after.0,
+            w.jitter_before.1,
+            w.jitter_after.1,
+            w.largest_change.0,
+            if w.kelvin { " K" } else { "" },
+            w.largest_change.1,
+        ));
+    }
+    // Without sidecars the first photo's white balance develops every frame: said, so a series of
+    // a camera on auto white balance is known not to flicker in colour.
+    if seq.keyframe_frames().is_empty() {
+        return Some(
+            "white balance: the first photo's as shot on every frame (no sidecars set one): fixed, nothing to smooth"
+                .to_owned(),
+        );
+    }
+    if seq.wb_smooth() != WbSmooth::Off {
+        return None;
+    }
+    let wb: Vec<(f64, f64)> = (0..seq.len())
+        .map(|i| {
+            let d = plan.settings(i, 0.0);
+            (d.wb.temp, d.wb.tint)
+        })
+        .collect();
+    let kelvin = wb.iter().all(|(t, _)| *t > 1000.0);
+    let temp: Vec<f64> = wb
+        .iter()
+        .map(|(t, _)| {
+            if kelvin {
+                lapsewerk_core::whitebalance::mired(*t)
+            } else {
+                *t
+            }
+        })
+        .collect();
+    let tint: Vec<f64> = wb.iter().map(|(_, g)| *g).collect();
+    let (jt, jg) = (
+        lapsewerk_core::whitebalance::jitter(&temp),
+        lapsewerk_core::whitebalance::jitter(&tint),
+    );
+    (jt >= lapsewerk_core::whitebalance::STEADY_MIRED || jg >= lapsewerk_core::whitebalance::STEADY_TINT).then(|| {
+        format!(
+            "white balance: changes from photo to photo (frame-to-frame jitter {jt:.2} {} in temperature, {jg:.2} in tint): not smoothed (--wb-smooth off), the video can flicker in colour",
+            if kelvin { "mired" } else { "(relative)" }
+        )
+    })
 }
 
 /// How frames are measured.
@@ -577,11 +657,7 @@ pub(crate) fn analyse_reusing(
     let exif_ramp =
         exposure::ramp_compensation(&exposures, 0, StepGrid::Thirds).unwrap_or_else(|| vec![0.0; n]);
     let steps = exposure::exposure_steps(&exif_ramp, 0.1);
-    if exposures.iter().all(Option::is_none) {
-        rep.note("exposure steps: no exposure data in the photos (EXIF): looked for in the pictures");
-    } else {
-        rep.note(&format!("exposure steps: {} (EXIF)", steps.len()));
-    }
+    note_exif_steps(seq, rep);
 
     // Measure every frame as shot (keyframes, no offset): the camera exposed each frame usable,
     // whereas adding a ramp of many stops would clip whole frames. The ramp compensation is then
@@ -1494,6 +1570,166 @@ fn smoothed_triangle(values: &[f64], radius: usize) -> Vec<f64> {
         .collect()
 }
 
+/// The log's `exposure steps:` line from the photos' EXIF (said by a fresh analysis and by one kept from
+/// before alike, so the same series gives the same log).
+pub(crate) fn note_exif_steps(seq: &Sequence, rep: &dyn Reporter) {
+    let exposures: Vec<_> = seq.frames().iter().map(|f| f.exposure).collect();
+    if exposures.iter().all(Option::is_none) {
+        rep.note("exposure steps: no exposure data in the photos (EXIF): looked for in the pictures");
+    } else {
+        let ramp = exposure::ramp_compensation(&exposures, 0, StepGrid::Thirds)
+            .unwrap_or_else(|| vec![0.0; exposures.len()]);
+        rep.note(&format!(
+            "exposure steps: {} (EXIF)",
+            exposure::exposure_steps(&ramp, 0.1).len()
+        ));
+    }
+}
+
+/// The colour flicker as seen (RMS of each frame's mean a*/b* second differences, delta E) in the bright,
+/// dim and dark third of the series' range of brightness as seen (`perceived`, stops), each frame's
+/// jump counted where that frame lies; a part with fewer than 5 is NaN. `None` when the brightness
+/// changes by less than [`COLOUR_PARTS_STOPS`] (one part only).
+fn colour_by_light(colour: &[Option<(f64, f64)>], perceived: &[Option<f64>]) -> Option<[f64; 3]> {
+    let seen: Vec<f64> = perceived
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|p| p.is_finite())
+        .collect();
+    let lo = seen.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = seen.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    // Only finite values: with none, hi - lo is -inf.
+    if hi - lo < COLOUR_PARTS_STOPS {
+        return None;
+    }
+    let third = (hi - lo) / 3.0;
+    let mut sums = [(0.0f64, 0.0f64, 0usize); 3];
+    for i in 1..colour.len().saturating_sub(1) {
+        let (Some(Some(a)), Some(Some(b)), Some(Some(c)), Some(Some(p))) = (
+            colour.get(i - 1),
+            colour.get(i),
+            colour.get(i + 1),
+            perceived.get(i),
+        ) else {
+            continue;
+        };
+        let part = if *p >= hi - third {
+            0
+        } else if *p > lo + third {
+            1
+        } else {
+            2
+        };
+        if let Some(s) = sums.get_mut(part) {
+            let (da, db) = (a.0 - 2.0 * b.0 + c.0, a.1 - 2.0 * b.1 + c.1);
+            s.0 += da * da;
+            s.1 += db * db;
+            s.2 += 1;
+        }
+    }
+    Some(sums.map(|(a, b, n)| {
+        if n < 5 {
+            f64::NAN
+        } else {
+            (a / n as f64).sqrt().hypot((b / n as f64).sqrt())
+        }
+    }))
+}
+
+/// The dark third of the light ([`colour_by_light`]): the frames (from 0) whose colour jumps away
+/// from both neighbours far more than the typical frame's does (at most five, the largest first, then
+/// in order), and whether they make most of that third's figure (`true`) or it is spread over its
+/// frames (the colour wavering from frame to frame). Nothing when there are no parts.
+fn dark_colour_jumps(colour: &[Option<(f64, f64)>], perceived: &[Option<f64>]) -> (Vec<usize>, bool) {
+    let seen: Vec<f64> = perceived
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|p| p.is_finite())
+        .collect();
+    let lo = seen.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = seen.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if hi - lo < COLOUR_PARTS_STOPS {
+        return (Vec::new(), false);
+    }
+    let top = lo + (hi - lo) / 3.0;
+    // Each dark frame's second difference in a*/b* (as the figure counts it).
+    let mut d: Vec<(usize, f64)> = Vec::new();
+    for i in 1..colour.len().saturating_sub(1) {
+        let (Some(Some(a)), Some(Some(b)), Some(Some(c)), Some(Some(p))) = (
+            colour.get(i - 1),
+            colour.get(i),
+            colour.get(i + 1),
+            perceived.get(i),
+        ) else {
+            continue;
+        };
+        if *p <= top {
+            d.push((i, (a.0 - 2.0 * b.0 + c.0).hypot(a.1 - 2.0 * b.1 + c.1)));
+        }
+    }
+    if d.len() < 5 {
+        return (Vec::new(), false);
+    }
+    let mut sorted: Vec<f64> = d.iter().map(|x| x.1).collect();
+    sorted.sort_by(f64::total_cmp);
+    let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
+    let largest = sorted.last().copied().unwrap_or(0.0);
+    let total: f64 = d.iter().map(|x| x.1 * x.1).sum();
+    // A jump in one frame shows in its neighbours' differences too, at half: the frame itself is the
+    // largest of the three.
+    let at = |i: usize| d.iter().find(|x| x.0 == i).map_or(0.0, |x| x.1);
+    let peaks = |bar: f64| -> Vec<(usize, f64)> {
+        d.iter()
+            .copied()
+            .filter(|&(i, v)| v > bar && v >= at(i.wrapping_sub(1)) && v >= at(i + 1))
+            .collect()
+    };
+    // Most of the figure: far above the typical frame and not far below the largest jump (noise has
+    // its own peaks), with their neighbours' share (a quarter each of their own).
+    let big = peaks((4.0 * median).max(0.3 * largest));
+    let theirs: f64 = big.iter().map(|x| 1.5 * x.1 * x.1).sum();
+    let most = total > 0.0 && theirs > 0.5 * total;
+    let mut striking = if most { big } else { peaks(3.0 * median) };
+    striking.sort_by(|a, b| b.1.total_cmp(&a.1));
+    striking.truncate(5);
+    let mut frames: Vec<usize> = striking.into_iter().map(|x| x.0).collect();
+    frames.sort_unstable();
+    let most = most && !frames.is_empty();
+    (frames, most)
+}
+
+/// The change of brightness as seen (stops) from which the colour flicker is said in parts too.
+const COLOUR_PARTS_STOPS: f64 = 3.0;
+
+/// Frames (counted from 0) as the log lists them, from 1: `[1, 5, 9]`; a long list in runs, `[1-83, 85-230]`,
+/// and past a dozen runs cut short with how many there are in all.
+#[must_use]
+pub fn frames_said(frames: &[usize]) -> String {
+    const SHORT: usize = 12;
+    let mut sorted: Vec<usize> = frames.iter().map(|f| f + 1).collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    if sorted.len() <= SHORT {
+        return format!("{sorted:?}");
+    }
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for f in &sorted {
+        match runs.last_mut() {
+            Some((_, b)) if *b + 1 == *f => *b = *f,
+            _ => runs.push((*f, *f)),
+        }
+    }
+    let words: Vec<String> = runs
+        .iter()
+        .take(SHORT)
+        .map(|&(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") })
+        .collect();
+    let more = if runs.len() > SHORT { ", …" } else { "" };
+    format!("[{}{more}] ({} in all)", words.join(", "), sorted.len())
+}
+
 /// Says what of the keyframes' edits from another raw editor develops differently than its sliders
 /// alone say: the deepest shadows lifted further ([`Sequence::deep_shadows`]), and their masks, which
 /// of them develop and what is left out ([`Sequence::keyframe_masks`]).
@@ -1648,6 +1884,15 @@ pub fn correct(
     render: &RenderArgs,
     rep: &dyn Reporter,
 ) -> Result<Corrected, String> {
+    // The keyframes that set a look (a sidecar holding only the camera's white balance sets none):
+    // where the check finds the flicker at them, it is their own change of look.
+    let camera_only = seq.camera_only_keyframes();
+    let looks: Vec<usize> = plan
+        .keyframes()
+        .iter()
+        .copied()
+        .filter(|k| !camera_only.contains(k))
+        .collect();
     let mut offsets = a.offsets_with(render.deflicker);
     let mut second = None;
     // The check pass measured far more than the first pass left: something in the picture changes
@@ -1996,10 +2241,73 @@ pub fn correct(
                     *s = None;
                 }
             }
+            if let Some(c) = v.colour.get_mut(i) {
+                *c = None;
+            }
         }
         // The flicker as seen only: the log-mean figure beside it read as too much flicker where
         // bright parts burn out, and said nothing more.
         let mut line = format!("verified:      flicker as seen {:.4} stops", jitter(&v.perceived));
+        // The colour flicker of the finished frames (each frame's colour as its pixels' mean a*/b*),
+        // beside the white balance smoothing's line. Information only: nothing is changed by it.
+        let colour = (
+            jitter(&v.colour.iter().map(|c| c.map(|c| c.0)).collect::<Vec<_>>()),
+            jitter(&v.colour.iter().map(|c| c.map(|c| c.1)).collect::<Vec<_>>()),
+        );
+        if v.colour.iter().any(Option::is_some) {
+            // In a series from day into night the whole is mostly the night's noise: each part's said too.
+            // Parted by the scene's light (day, dusk, night), not by the video's brightness: with only a
+            // share of the light kept, the video's own brightness barely changes.
+            let light: Vec<Option<f64>> = if a.scene.len() == v.colour.len() {
+                a.scene.iter().map(|l| l.is_finite().then_some(*l)).collect()
+            } else {
+                v.perceived.clone()
+            };
+            let parts = colour_by_light(&v.colour, &light).map_or_else(String::new, |[bright, dim, dark]| {
+                let said = |x: f64| {
+                    if x.is_finite() {
+                        format!("{x:.2}")
+                    } else {
+                        "-".to_owned()
+                    }
+                };
+                // Said only where it could show (a hundredth of a delta E is no matter).
+                let noise = if dark.is_finite() && dark > 0.5 && dark > 1.5 * bright.max(dim) {
+                    // A few frames jumping in colour (a cloud lit by town lights), or the colour wavering
+                    // over the frames: the mean over a picture averages noise mostly away, so not called so.
+                    let (frames, most) = dark_colour_jumps(&v.colour, &light);
+                    let named = frames.iter().map(|f| (f + 1).to_string()).collect::<Vec<_>>().join(", ");
+                    match (most, frames.is_empty()) {
+                        (true, _) => format!(
+                            " (the dark part sets the whole, mostly through single frames that jump in colour: {named})"
+                        ),
+                        (false, true) => {
+                            " (the dark part sets the whole: its colour wavers from frame to frame)".to_owned()
+                        }
+                        (false, false) => format!(
+                            " (the dark part sets the whole: its colour wavers from frame to frame, most in frames {named})"
+                        ),
+                    }
+                } else {
+                    String::new()
+                };
+                format!(
+                    "; by the scene's light: bright {}, dim {}, dark {}{noise}",
+                    said(bright),
+                    said(dim),
+                    said(dark)
+                )
+            });
+            rep.note(&format!(
+                "verified:      colour flicker as seen {:.3} delta E (each frame's mean a*/b* over its pixels, RMS of second differences{}){parts}",
+                colour.0.hypot(colour.1),
+                if plan.wb_smoothed().is_some() {
+                    "; white balance smoothed"
+                } else {
+                    ""
+                }
+            ));
+        }
         if r.regional.is_some() {
             line.push_str(&format!(
                 ", tile flicker {:.4}",
@@ -2062,8 +2370,7 @@ pub fn correct(
                 .fold(0.0f64, f64::max);
             if hand > SLOW_WAVE_SAID {
                 line.push_str(", where the hand-drawn brightness bends (as drawn)");
-            } else if let Some(k) = plan
-                .keyframes()
+            } else if let Some(k) = looks
                 .iter()
                 // Anywhere in the stretch said (overlapping ones are said once).
                 .find(|k| (from.saturating_sub(1)..to).contains(*k) || k.abs_diff(at) <= 10)
@@ -2087,7 +2394,7 @@ pub fn correct(
             && top
                 .iter()
                 .take(3)
-                .all(|(i, _)| plan.keyframes().iter().any(|k| k.abs_diff(*i) <= 1));
+                .all(|(i, _)| looks.iter().any(|k| k.abs_diff(*i) <= 1));
         // A hundredth of a stop frame to frame is about what shows: say so, with what helps.
         // Frames the analysis found odd (a flash on part of the picture, headlights) and left in:
         // replacing them is what helps, not a longer smoothing.
@@ -2735,6 +3042,20 @@ pub fn quality_with(a: &Analysis, frames: &[sequence::Frame], skipped: &[(usize,
         .map(|(i, _)| i)
         .collect();
     let clipped_most = a.as_shot.clipped.iter().flatten().fold(0.0f32, |m, c| m.max(*c));
+    Quality {
+        outliers: lapsewerk_core::quality::outliers(&a.compensated, OUTLIER_STOPS),
+        clipped,
+        clipped_most,
+        missing: gaps_to_fill(frames, skipped),
+    }
+}
+
+/// The pauses in the capture of `frames` (before which frame, how many missing) that `--fill-gaps`
+/// fills, with `skipped` (before which frame, how many) unreadable photos left out: gaps, whatever the
+/// capture times say. Known from the capture times alone, before anything is measured (the app's
+/// step 1 says the video's length with them as the export makes it).
+#[must_use]
+pub fn gaps_to_fill(frames: &[sequence::Frame], skipped: &[(usize, usize)]) -> Vec<(usize, usize)> {
     let times: Vec<Option<i64>> = frames.iter().map(|f| f.captured_ms).collect();
     let timing = sequence::timing(frames);
     let interval = timing.as_ref().map_or(0, |t| t.interval_ms);
@@ -2746,23 +3067,16 @@ pub fn quality_with(a: &Analysis, frames: &[sequence::Frame], skipped: &[(usize,
         .unwrap_or_default();
     let n_frames = frames.len();
     let in_stray = |at: usize| at <= stray.lead || (stray.trail > 0 && at >= n_frames - stray.trail);
-    Quality {
-        outliers: lapsewerk_core::quality::outliers(&a.compensated, OUTLIER_STOPS),
-        clipped,
-        clipped_most,
-        missing: {
-            let mut m = lapsewerk_core::quality::missing_frames(&times, interval, MAX_FILL);
-            m.retain(|(at, _)| !in_stray(*at));
-            for &(at, n) in skipped {
-                match m.iter_mut().find(|(f, _)| *f == at) {
-                    Some(g) => g.1 = g.1.max(n),
-                    None => m.push((at, n.min(MAX_FILL))),
-                }
-            }
-            m.sort_unstable();
-            m
-        },
+    let mut m = lapsewerk_core::quality::missing_frames(&times, interval, MAX_FILL);
+    m.retain(|(at, _)| !in_stray(*at));
+    for &(at, n) in skipped {
+        match m.iter_mut().find(|(f, _)| *f == at) {
+            Some(g) => g.1 = g.1.max(n),
+            None => m.push((at, n.min(MAX_FILL))),
+        }
     }
+    m.sort_unstable();
+    m
 }
 
 /// The frames' common size as measured (the video is cut from it): every frame rendered must have
@@ -2853,6 +3167,79 @@ fn measure_headroom(brightest: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn colour_flicker_is_said_by_brightness_from_day_into_night() {
+        // 90 frames from bright to dark (6 stops), the colour calm by day and noisy by night.
+        let perceived: Vec<Option<f64>> = (0..90).map(|i| Some(-f64::from(i) / 15.0)).collect();
+        let colour: Vec<Option<(f64, f64)>> = (0..90)
+            .map(|i| {
+                let noise = if i >= 60 {
+                    if i % 2 == 0 { 1.0 } else { -1.0 }
+                } else {
+                    0.0
+                };
+                Some((f64::from(i) * 0.01, noise))
+            })
+            .collect();
+        let [bright, dim, dark] = super::colour_by_light(&colour, &perceived).unwrap();
+        // The dim part's last frame reaches into the night's first: a little there.
+        assert!(bright < 1e-9 && dim < 0.3, "{bright} {dim}");
+        assert!((dark - 4.0).abs() < 0.2, "{dark}");
+        // Little change of brightness: one part only.
+        let flat: Vec<Option<f64>> = (0..90).map(|_| Some(-1.0)).collect();
+        assert!(super::colour_by_light(&colour, &flat).is_none());
+    }
+
+    #[test]
+    fn single_frames_jumping_in_colour_are_told_from_noise() {
+        let perceived: Vec<Option<f64>> = (0..90).map(|i| Some(-f64::from(i) / 15.0)).collect();
+        // Night noise alone (every frame alike): noise, no frames named.
+        let noisy: Vec<Option<(f64, f64)>> = (0..90)
+            .map(|i| Some((0.0, if i >= 60 && i % 2 == 0 { 1.0 } else { 0.0 })))
+            .collect();
+        assert_eq!(super::dark_colour_jumps(&noisy, &perceived), (Vec::new(), false));
+        // A little noise, and two frames that jump far from both neighbours (a lit cloud): those.
+        let jumps: Vec<Option<(f64, f64)>> = (0..90_u32)
+            .map(|i| {
+                let small = f64::from((i * 7919) % 13) / 13.0 * 0.2;
+                let jump = if i == 70 || i == 81 { 3.0 } else { 0.0 };
+                Some((small, jump))
+            })
+            .collect();
+        assert_eq!(super::dark_colour_jumps(&jumps, &perceived), (vec![70, 81], true));
+        // Wavering everywhere with a few larger steps: those named, but not as most of it.
+        let waver: Vec<Option<(f64, f64)>> = (0..90_u32)
+            .map(|i| {
+                let w = if i >= 60 {
+                    1.8 * (1.3 * f64::from(i)).sin()
+                } else {
+                    0.0
+                };
+                Some((0.0, w + if i == 75 { 4.0 } else { 0.0 }))
+            })
+            .collect();
+        let (named, most) = super::dark_colour_jumps(&waver, &perceived);
+        assert!(!most && named.contains(&75), "{named:?}");
+        // Little change of brightness: no parts, nothing named.
+        let flat: Vec<Option<f64>> = (0..90).map(|_| Some(-1.0)).collect();
+        assert_eq!(super::dark_colour_jumps(&jumps, &flat), (Vec::new(), false));
+    }
+
+    #[test]
+    fn long_frame_lists_are_said_in_runs() {
+        assert_eq!(super::frames_said(&[0, 4, 8]), "[1, 5, 9]");
+        let all: Vec<usize> = (0..230).collect();
+        assert_eq!(super::frames_said(&all), "[1-230] (230 in all)");
+        let holed: Vec<usize> = (0..230).filter(|f| *f != 83).collect();
+        assert_eq!(super::frames_said(&holed), "[1-83, 85-230] (229 in all)");
+        let every_other: Vec<usize> = (0..60).map(|k| k * 2).collect();
+        let said = super::frames_said(&every_other);
+        assert!(
+            said.starts_with("[1, 3, 5,") && said.ends_with(", …] (60 in all)"),
+            "{said}"
+        );
+    }
+
     #[test]
     fn the_light_scale_ignores_a_flash() {
         let mut scene: Vec<f64> = (0..100).map(|i| -f64::from(i) * 0.05).collect();

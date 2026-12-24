@@ -130,6 +130,7 @@ pub struct Texts {
     pub without_edge_frames: [&'static str; 2],
     /// Test shots left out (step 1): [one, {n}].
     pub without_test_shots: [&'static str; 2],
+    pub without_foreign: [&'static str; 2],
     /// Test shots still in the video: [one, {n}].
     pub with_test_shots: [&'static str; 2],
     pub short_video_tip: &'static str,
@@ -313,6 +314,8 @@ pub struct Texts {
     pub video_length: &'static str,
     pub gaps: &'static str,
     pub gap_places: [&'static str; 2],
+    /// Beside the gaps in step 1: jumps in time at photos kept that do not belong to the series.
+    pub gap_jumps_apart: [&'static str; 2],
     pub none: &'static str,
     pub raw_jpeg_note: &'static str,
     /// Test shots at the start: {n} photos, {pause} before the rest.
@@ -326,6 +329,27 @@ pub struct Texts {
     pub skipped_last: [&'static str; 2],
     pub and: &'static str,
     pub skipped_take_back: &'static str,
+    /// Photos that do not belong to the series: by time ({n}, {days}, {names}), by camera
+    /// ({camera}), by lens ({lens}).
+    pub foreign_time: [&'static str; 2],
+    pub foreign_camera: [&'static str; 2],
+    pub foreign_lens: [&'static str; 2],
+    pub foreign_advice: &'static str,
+    pub foreign_leave_out: &'static str,
+    pub foreign_keep: &'static str,
+    pub foreign_kept: &'static str,
+    /// Left out: {n} photos, {names}.
+    pub foreign_left_out: [&'static str; 2],
+    pub foreign_take_back: &'static str,
+    pub foreign_auto: &'static str,
+    pub foreign_old: &'static str,
+    pub mixed_ask: &'static str,
+    pub export_foreign_out: [&'static str; 2],
+    pub export_foreign_kept: [&'static str; 2],
+    pub measure_again_develop: &'static str,
+    pub measure_again_develop_all: &'static str,
+    /// Months for a date ("12 Sep 2024"); empty: numbers ("12.09.2024").
+    pub months: [&'static str; 12],
     pub camera_data: &'static str,
     pub start_analysis: &'static str,
     pub choose_other: &'static str,
@@ -420,6 +444,11 @@ pub struct Texts {
     pub lens_vignette: &'static str,
     pub lens_vignette_tip: &'static str,
     pub lens_vignette_hint: &'static str,
+    pub wb_smooth: &'static str,
+    pub wb_smooth_tip: &'static str,
+    pub wb_smooth_acts: &'static str,
+    pub wb_smooth_steady: &'static str,
+    pub wb_smooth_off: &'static str,
     pub camera_profile: &'static str,
     pub camera_profile_default: &'static str,
     pub camera_profile_hint: &'static str,
@@ -550,6 +579,8 @@ pub struct Texts {
     pub export_done: &'static str,
     pub export_again: &'static str,
     pub frames_with_gaps: &'static str,
+    /// The number of frames' label in step 1 (a heading word, where `frames` goes inside a sentence).
+    pub frames_label: &'static str,
     pub gap_filled: [&'static str; 2],
     pub space_short: &'static str,
     pub space_tip_4k: &'static str,
@@ -754,6 +785,7 @@ pub static DE: Texts = Texts {
     with_gap_frames: "mit {n} eingefügten Bildern für Lücken",
     with_gap_frame: "mit 1 eingefügten Bild für eine Lücke",
     without_test_shots: ["ohne 1 Probeaufnahme", "ohne {n} Probeaufnahmen"],
+    without_foreign: ["ohne 1 fremdes Foto", "ohne {n} fremde Fotos"],
     with_test_shots: ["mit 1 Probeaufnahme am Rand", "mit {n} Probeaufnahmen am Rand"],
     without_edge_frames: [
         "1 beschädigtes Bild am Serienrand fehlt",
@@ -941,6 +973,10 @@ pub static DE: Texts = Texts {
     video_length: "Videolänge",
     gaps: "Lücken",
     gap_places: ["Stelle", "Stellen"],
+    gap_jumps_apart: [
+        "1 Zeitsprung an fremden Fotos (keine Lücke)",
+        "{n} Zeitsprünge an fremden Fotos (keine Lücken)",
+    ],
     none: "keine",
     raw_jpeg_note: "{n} JPEGs neben ihren Raw-Dateien werden nicht verwendet – das Video entsteht aus den Raws.",
     stray_lead: [
@@ -957,6 +993,41 @@ pub static DE: Texts = Texts {
     skipped_last: ["das letzte Foto", "die letzten {n} Fotos"],
     and: "und",
     skipped_take_back: "Doch verwenden",
+    foreign_time: [
+        "1 Foto passt zeitlich nicht in die Serie (aufgenommen am {days}): {names}",
+        "{n} Fotos passen zeitlich nicht in die Serie (aufgenommen am {days}): {names}",
+    ],
+    foreign_camera: [
+        "1 Foto stammt von einer anderen Kamera ({camera}): {names}",
+        "{n} Fotos stammen von einer anderen Kamera ({camera}): {names}",
+    ],
+    foreign_lens: [
+        "1 Foto wurde mit einem anderen Objektiv aufgenommen ({lens}): {names}",
+        "{n} Fotos wurden mit einem anderen Objektiv aufgenommen ({lens}): {names}",
+    ],
+    foreign_advice: "Im Film blitzen sie als fremde Bilder auf. Auslassen empfohlen – die Originale bleiben, wie sie sind.",
+    foreign_leave_out: "Auslassen",
+    foreign_keep: "Behalten",
+    foreign_kept: "Du behältst sie im Film.",
+    foreign_left_out: [
+        "1 fremdes Foto ausgelassen: {names}.",
+        "{n} fremde Fotos ausgelassen: {names}.",
+    ],
+    foreign_take_back: "Wieder aufnehmen",
+    foreign_auto: "Im Film würden sie als fremde Bilder aufblitzen: deshalb ausgelassen, wie empfohlen. Die Originale bleiben, wie sie sind.",
+    foreign_old: "Das Projekt stammt aus einer älteren Lapsewerk-Version und hatte sie im Film: deshalb bleiben sie drin. Auslassen empfohlen – Helligkeitspunkte und zu ersetzende Bilder wandern dabei mit ihrem Foto.",
+    mixed_ask: "Das sind zu viele für Ausreißer (mehr als jedes 20. Foto): sie bleiben in der Serie. Gewollt? Sonst aus dem Ordner nehmen.",
+    export_foreign_out: [
+        "1 fremdes Foto ausgelassen (Schritt 1).",
+        "{n} fremde Fotos ausgelassen (Schritt 1).",
+    ],
+    export_foreign_kept: [
+        "1 fremdes Foto behalten – es blitzt im Film auf (Schritt 1).",
+        "{n} fremde Fotos behalten – sie blitzen im Film auf (Schritt 1).",
+    ],
+    measure_again_develop: "Die Entwicklung hat sich geändert (Farbflackern glätten oder Objektiv-Vignette), nicht die Keyframes: {again} von {n} Bildern werden nachgemessen.",
+    measure_again_develop_all: "Die Entwicklung hat sich geändert (Farbflackern glätten oder Objektiv-Vignette), nicht die Keyframes: alle Bilder werden nachgemessen.",
+    months: ["", "", "", "", "", "", "", "", "", "", "", ""],
     camera_data: "Mit Belichtungsangaben (EXIF)",
     start_analysis: "Analyse starten",
     choose_other: "Anderen Ordner wählen",
@@ -1046,6 +1117,11 @@ pub static DE: Texts = Texts {
     auto_bright: "Zu dunkle Serie automatisch aufhellen",
     lens_vignette: "Randabdunklung des Objektivs ausgleichen",
     lens_vignette_hint: "Hellt die dunkleren Bildecken auf (mit dem Objektivprofil); nachts lieber aus, weil es auch das Rauschen in den Ecken aufhellt. Umschalten misst die Serie neu (zurück zu Schritt 2); die Bildmitte kann danach etwas dunkler wirken, weil die automatische Aufhellung weniger anhebt.",
+    wb_smooth: "Farbflackern glätten",
+    wb_smooth_tip: "Stellt die Kamera den Weißabgleich selbst ein (automatischer Weißabgleich), wird jedes Foto ein wenig wärmer oder kühler: Im Film flackern dann die Farben. Lapsewerk gleicht Farbtemperatur und Tönung über etwa zwei Sekunden Film aus. Ein langsamer Wechsel, etwa ein Sonnenuntergang, der wärmer wird, bleibt. Einen Weißabgleich, den du in einem Schlüsselbild selbst eingestellt hast, behält Lapsewerk genau bei.",
+    wb_smooth_acts: "Der Weißabgleich der Kamera springt in dieser Serie von Bild zu Bild: Er wird geglättet. Umschalten misst die Serie neu (zurück zu Schritt 2).",
+    wb_smooth_steady: "In dieser Serie bleibt der Weißabgleich gleichmäßig: Es gibt nichts zu glätten.",
+    wb_smooth_off: "Aus: Jedes Bild behält seinen eigenen Weißabgleich, auch wenn er springt. Umschalten misst die Serie neu (zurück zu Schritt 2).",
     lens_vignette_tip: "Mit dem Objektivprofil auch die dunkleren Bildecken aufhellen (wie in vielen Raw-Programmen). In Nachtserien hellt das auch das Rauschen in den Ecken auf; deshalb standardmäßig aus. Die Analyse wird danach neu gemessen.",
     camera_profile: "Farbprofil",
     camera_profile_default: "Kamera-Look (empfohlen)",
@@ -1177,6 +1253,7 @@ pub static DE: Texts = Texts {
     export_done: "Fertig! Dein Video ist gespeichert.",
     export_again: "Erneut erstellen",
     frames_with_gaps: "{n} Fotos + {gaps} = {all}",
+    frames_label: "Bilder",
     gap_filled: ["Ersatzbild", "Ersatzbilder"],
     space_short: "Vielleicht zu wenig Platz: bis {need} nötig, {free} frei{tip}.",
     space_tip_4k: " (Full HD statt 4K spart drei Viertel)",
@@ -1373,6 +1450,7 @@ pub static EN: Texts = Texts {
     with_gap_frames: "with {n} frames put in for gaps",
     with_gap_frame: "with 1 frame put in for a gap",
     without_test_shots: ["without 1 test shot", "without {n} test shots"],
+    without_foreign: ["without 1 foreign photo", "without {n} foreign photos"],
     with_test_shots: ["with 1 test shot at an end", "with {n} test shots at the ends"],
     without_edge_frames: [
         "1 damaged frame at the series' end missing",
@@ -1554,6 +1632,10 @@ pub static EN: Texts = Texts {
     video_length: "Video length",
     gaps: "Gaps",
     gap_places: ["place", "places"],
+    gap_jumps_apart: [
+        "1 jump in time at foreign photos (no gap)",
+        "{n} jumps in time at foreign photos (no gaps)",
+    ],
     none: "none",
     raw_jpeg_note: "{n} JPEGs beside their raw files are not used – the video is made from the raws.",
     stray_lead: [
@@ -1570,6 +1652,43 @@ pub static EN: Texts = Texts {
     skipped_last: ["the last photo", "the last {n} photos"],
     and: "and",
     skipped_take_back: "Use them after all",
+    foreign_time: [
+        "1 photo does not fit the series in time (taken on {days}): {names}",
+        "{n} photos do not fit the series in time (taken on {days}): {names}",
+    ],
+    foreign_camera: [
+        "1 photo comes from another camera ({camera}): {names}",
+        "{n} photos come from another camera ({camera}): {names}",
+    ],
+    foreign_lens: [
+        "1 photo was taken with another lens ({lens}): {names}",
+        "{n} photos were taken with another lens ({lens}): {names}",
+    ],
+    foreign_advice: "They flash up in the video as pictures that don't belong. Leaving them out is recommended – the originals stay as they are.",
+    foreign_leave_out: "Leave out",
+    foreign_keep: "Keep",
+    foreign_kept: "You keep them in the video.",
+    foreign_left_out: [
+        "1 foreign photo left out: {names}.",
+        "{n} foreign photos left out: {names}.",
+    ],
+    foreign_take_back: "Take them back",
+    foreign_auto: "They would flash up in the video as pictures that don't belong, so they are left out, as recommended. The originals stay as they are.",
+    foreign_old: "This project comes from an older Lapsewerk and had them in its video, so they stay in. Leaving them out is recommended – brightness points and frames to replace move along with their photos.",
+    mixed_ask: "Too many to be stray photos (more than one in 20): they stay in the series. On purpose? If not, move them out of the folder.",
+    export_foreign_out: [
+        "1 foreign photo left out (step 1).",
+        "{n} foreign photos left out (step 1).",
+    ],
+    export_foreign_kept: [
+        "1 foreign photo kept – it flashes up in the video (step 1).",
+        "{n} foreign photos kept – they flash up in the video (step 1).",
+    ],
+    measure_again_develop: "The development changed (colour flicker smoothing or lens vignetting), not the keyframes: {again} of {n} frames are measured again.",
+    measure_again_develop_all: "The development changed (colour flicker smoothing or lens vignetting), not the keyframes: every frame is measured again.",
+    months: [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ],
     camera_data: "With exposure data (EXIF)",
     start_analysis: "Start analysis",
     choose_other: "Choose another folder",
@@ -1659,6 +1778,11 @@ pub static EN: Texts = Texts {
     auto_bright: "Lift a sequence that is too dark",
     lens_vignette: "Even the lens's vignetting",
     lens_vignette_hint: "Brightens the darker corners (with the lens profile); better off at night, as it brightens the corners' noise too. Switching measures the series again (back to step 2); the centre may look a little darker afterwards, as the automatic lift lifts less.",
+    wb_smooth: "Smooth colour flicker",
+    wb_smooth_tip: "When the camera sets the white balance itself (auto white balance), each photo comes out a little warmer or cooler, and the video's colours flicker. Lapsewerk evens colour temperature and tint over about two seconds of video. A slow change, such as a sunset growing warmer, stays. A white balance you set yourself on a keyframe is kept exactly.",
+    wb_smooth_acts: "The camera's white balance jumps from photo to photo in this series: it is smoothed. Switching measures the series again (back to step 2).",
+    wb_smooth_steady: "The white balance stays even in this series: there is nothing to smooth.",
+    wb_smooth_off: "Off: every photo keeps its own white balance, even where it jumps. Switching measures the series again (back to step 2).",
     lens_vignette_tip: "With the lens profile, brighten the darker corners too (as many raw editors do). In night series that brightens the corners' noise too, so it is off by default. The analysis is measured again afterwards.",
     camera_profile: "Colour profile",
     camera_profile_default: "Camera look (recommended)",
@@ -1790,6 +1914,7 @@ pub static EN: Texts = Texts {
     export_done: "Done! Your video is saved.",
     export_again: "Make it again",
     frames_with_gaps: "{n} photos + {gaps} = {all}",
+    frames_label: "Frames",
     gap_filled: ["stand-in", "stand-ins"],
     space_short: "Maybe not enough room: up to {need} needed, {free} free{tip}.",
     space_tip_4k: " (Full HD instead of 4K saves three quarters)",
@@ -1978,6 +2103,20 @@ pub fn counted(pair: [&str; 2], n: usize) -> String {
 #[must_use]
 pub fn with_n(text: &str, n: impl std::fmt::Display) -> String {
     text.replace("{n}", &n.to_string())
+}
+
+/// A day as people write it: "12.09.2024", "12 Sep 2024".
+#[must_use]
+pub fn day(lang: Lang, (y, m, d): (i64, u32, u32)) -> String {
+    match lang
+        .t()
+        .months
+        .get((m as usize).wrapping_sub(1))
+        .filter(|s| !s.is_empty())
+    {
+        Some(month) => format!("{d} {month} {y}"),
+        None => format!("{d:02}.{m:02}.{y}"),
+    }
 }
 
 /// A pause as people say it: "90 Sekunden", "12 Minuten", "3 Stunden 20 Minuten".

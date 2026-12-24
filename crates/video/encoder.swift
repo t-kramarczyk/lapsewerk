@@ -148,6 +148,15 @@ if codec == .hevc {
         AVVideoExpectedSourceFrameRateKey: fps,
         AVVideoAllowFrameReorderingKey: true,
     ]
+    // No look-ahead asked for: left to itself, the hardware encoder chooses its look-ahead by how
+    // fast frames arrive, so the same frames written while other work (a second export, a build)
+    // slows the render came out different from about frame 240 on (frame types, then every pixel;
+    // up to 11900 of 65535). With a fixed one the movie is the same bit for bit however busy the Mac
+    // is (measured: 2 and 3 encoders at once, 10 busy cores, uneven pacing); 0.1 dB PSNR less at
+    // the same size. A system that refuses the key writes as before.
+    if #available(macOS 14.0, *) {
+        compression[kVTCompressionPropertyKey_SuggestedLookAheadFrameCount as String] = 0
+    }
     if let md = masteringData, let cll = lightLevelData {
         compression[kVTCompressionPropertyKey_MasteringDisplayColorVolume as String] = md
         compression[kVTCompressionPropertyKey_ContentLightLevelInfo as String] = cll
@@ -176,6 +185,18 @@ do {
     writer = try AVAssetWriter(outputURL: url, fileType: .mov)
 } catch {
     fail("cannot create \(o.out): \(error.localizedDescription)")
+}
+if !writer.canApply(outputSettings: settings, forMediaType: .video),
+   var compression = settings[AVVideoCompressionPropertiesKey] as? [String: Any] {
+    if #available(macOS 14.0, *) {
+        compression.removeValue(forKey: kVTCompressionPropertyKey_SuggestedLookAheadFrameCount as String)
+    }
+    var without = settings
+    without[AVVideoCompressionPropertiesKey] = compression
+    if writer.canApply(outputSettings: without, forMediaType: .video) {
+        FileHandle.standardError.write("lapsewerk-encode: fixed look-ahead not supported here; written without\n".data(using: .utf8)!)
+        settings = without
+    }
 }
 guard writer.canApply(outputSettings: settings, forMediaType: .video) else { fail("codec settings not supported") }
 let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
