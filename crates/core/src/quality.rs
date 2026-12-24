@@ -154,7 +154,7 @@ pub fn clipped_fraction(image: ImageView<'_>, clip: f32) -> Option<f32> {
             }
         }
     }
-    (seen > 0).then(|| clipped as f32 / seen as f32)
+    (seen > 0).then_some(clipped as f32 / seen as f32)
 }
 
 /// Frames to put in where the capture paused: (before which frame, how many), for pauses longer

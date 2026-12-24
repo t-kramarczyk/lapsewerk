@@ -2749,7 +2749,7 @@ pub fn raw_brightness(path: &Path) -> Option<f64> {
             used += 1;
         }
     }
-    (used * 100 >= seen && used > 0).then(|| sum / used as f64)
+    (used * 100 >= seen && used > 0).then_some(sum / used as f64)
 }
 
 /// Lone bright raw samples of one frame ([`lapsewerk_core::defects::spikes`]): positions in the raw's

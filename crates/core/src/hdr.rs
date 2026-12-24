@@ -316,7 +316,7 @@ impl LightMeter {
             sum += f64::from(row_sum);
             count += width as u64;
         }
-        (count > 0).then(|| (max, sum / count as f64))
+        (count > 0).then_some((max, sum / count as f64))
     }
 
     /// Adds a frame measured before (its brightest pixel and average, cd/m²).

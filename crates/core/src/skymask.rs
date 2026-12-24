@@ -240,7 +240,7 @@ pub fn find_sky(rgb: &[f32], width: usize, height: usize, out_w: usize, out_h: u
                         }
                     }
                 }
-                (n > 0).then(|| sum / n as f32)
+                (n > 0).then_some(sum / n as f32)
             })
             .collect()
     };

@@ -587,7 +587,7 @@ pub fn mean_colour(data: &[f32], width: usize, height: usize) -> Option<(f64, f6
     }
     // Weighed over at least a few dozen blocks' worth, else the whole frame.
     let (sum, weight) = if seen.1 >= 32.0 { seen } else { all };
-    (weight > 0.0).then(|| (sum[0] / weight, sum[1] / weight))
+    (weight > 0.0).then_some((sum[0] / weight, sum[1] / weight))
 }
 
 /// Frame-to-frame jitter: RMS of second differences (a steady trend contributes nothing).
