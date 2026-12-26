@@ -159,6 +159,12 @@ pub struct Texts {
     pub target_queued: &'static str,
     pub target_foreign: &'static str,
     pub sidecar_unreadable: &'static str,
+    /// A keyframe (`{frame}`) whose sidecar names an impossible temperature or tint (`{values}`).
+    pub sidecar_white_balance: &'static str,
+    /// A project of an earlier version with keyframes from another raw editor: its colours changed a little.
+    pub colours_changed: &'static str,
+    /// A sky mask while the camera moves: look at it.
+    pub sky_mask_moving: &'static str,
     pub sidecar_kept: &'static str,
     /// A keyframe (`{frame}`) holding settings (`{names}`) a newer LightCraft wrote.
     pub sidecar_unknown: &'static str,
@@ -248,6 +254,10 @@ pub struct Texts {
     pub quality_high_hint: &'static str,
     pub quality_high_tip: &'static str,
     pub keyframes_colours: &'static str,
+    /// As `keyframes_colours`, with a colour profile chosen in step 4.
+    pub keyframes_colours_profile: &'static str,
+    /// The pictures of step 3 are without the brightness evening.
+    pub keyframes_unevened: &'static str,
     pub to_step3: &'static str,
     pub sharpen_amount_tip: &'static str,
     pub sharpen_soft: &'static str,
@@ -379,6 +389,7 @@ pub struct Texts {
     pub saved: &'static str,
     pub auto_keyframe: &'static str,
     pub auto_locked: &'static str,
+    pub xmp_unreadable: &'static str,
     pub make_auto: &'static str,
     pub make_auto_tip: &'static str,
     pub no_exif_hint: &'static str,
@@ -452,6 +463,8 @@ pub struct Texts {
     pub camera_profile: &'static str,
     pub camera_profile_default: &'static str,
     pub camera_profile_hint: &'static str,
+    /// Where the colours are seen as in the video.
+    pub camera_profile_see: &'static str,
     /// The fold with the rest of the explanation, and its text.
     pub camera_profile_more: &'static str,
     pub camera_profile_more_text: &'static str,
@@ -818,10 +831,13 @@ pub static DE: Texts = Texts {
     target_queued: "Wird gerade in der Warteschlange erstellt (Fortschritt unten in der Fußleiste). Bis dahin lässt sich hierhin nichts weiter exportieren.",
     target_foreign: "Dort liegen {n} Dateien, die wie Bilder heißen, aber nicht von Lapsewerk dort erstellt wurden: sie bleiben, wie sie sind, der Export geht dort nicht. Einen leeren Ordner wählen.",
     sidecar_other_editor: "Bild {frames} wurde auch in einem anderen Raw-Programm gespeichert. Lapsewerk entwickelt es aber mit seinen eigenen Einstellungen in der XMP-Datei, die Änderung dort wirkt also nicht. Den Keyframe hier oder in LightCraft einstellen – er gilt als bearbeitet und wird nie überschrieben.",
-    sidecar_broken_live: "Die XMP-Datei von Bild {frames} wurde gerade beschädigt gespeichert: Lapsewerk rechnet weiter mit dem Stand davor. In LightCraft erneut speichern behebt es.",
+    sidecar_broken_live: "Die XMP-Datei von Bild {frames} ist nicht mehr lesbar (beim Speichern beschädigt?): Das Bild ist vorerst kein Keyframe und wird aus den Nachbar-Keyframes übergeblendet. Die Datei bleibt, wie sie ist. Erneut speichern behebt es.",
     sidecar_unknown: "Bild {frame} enthält Einstellungen, die diese Lapsewerk-Version nicht kennt ({names}, wohl aus einer neueren LightCraft-Version): sie fehlen im Video, und Speichern dieses Keyframes in Lapsewerk entfernt sie aus der XMP. Ein Update von Lapsewerk nimmt sie auf.",
     sidecar_kept: "Keyframe(s) {frames}: die XMP-Datei ist schreibgeschützt oder verknüpft. Sie behalten ihren Look und folgen den bearbeiteten nicht (Datei beschreibbar machen, damit sie folgen).",
-    sidecar_unreadable: "Die XMP-Datei von Bild {frames} ist beschädigt oder von einem Programm, dessen Einstellungen Lapsewerk nicht kennt: das Bild wird mit Standardwerten entwickelt. Neu einstellen und speichern ersetzt sie.",
+    sidecar_unreadable: "Die XMP-Datei von Bild {frames} enthält keine Einstellungen, die Lapsewerk lesen kann (beschädigt oder ohne Bearbeitung). Das Bild zählt nicht als Keyframe und wird aus den Nachbar-Keyframes übergeblendet. Die Datei bleibt, wie sie ist.",
+    sidecar_white_balance: "Bild {frame}: Der Weißabgleich in der XMP-Datei ist unbrauchbar ({values}). Lapsewerk nimmt den der Kamera; „Farbflackern glätten“ (Schritt 4) gleicht ihn an die Nachbarbilder an.",
+    colours_changed: "Dieses Projekt stammt aus einer älteren Lapsewerk-Version. Seit Version 0.4.4 sehen Keyframes aus einem anderen Raw-Programm etwas anders aus: Farben und Tiefen liegen näher an dessen Bild. Bitte die Vorschau ansehen. Eine laufende Lieferung am besten mit 0.4.3 fertigstellen.",
+    sky_mask_moving: "Himmelmaske bei bewegter Kamera: Bitte den Himmel in der Vorschau ansehen. Hat die Maske Flecken oder springt sie, in Schritt 3 stattdessen einen Verlauf nehmen.",
     project_damaged: "Die Projektdatei (lapsewerk.json) war beschädigt: sie liegt als lapsewerk.json.damaged daneben, die Einstellungen beginnen neu. Keyframes und Fotos sind unverändert.",
     project_newer: "Die Projektdatei (lapsewerk.json) stammt von einer neueren Lapsewerk-Version oder ist nicht lesbar: sie bleibt, wie sie ist, und Einstellungen werden nicht hineingeschrieben.",
     frames_done_question: "Diese Bildfolge ist dort schon fertig, mit denselben Einstellungen. Trotzdem neu erstellen?",
@@ -906,6 +922,8 @@ pub static DE: Texts = Texts {
     sharpen_night: "In der Nacht: Neben sehr hellen Stadtlichtern oder Sternen kann die Schärfung feine dunkle Ränder zeichnen. Siehst du das im Film, hier ausschalten.",
     sharpen_strong: "kräftig",
     keyframes_colours: "Farben wie deine Kamera (wie ihr JPEG), oft kräftiger als im anderen Programm. Blasser: im Keyframe die Sättigung senken.",
+    keyframes_colours_profile: "Farben nach dem Farbprofil aus Schritt 4.",
+    keyframes_unevened: "Hier ohne Helligkeitsausgleich gezeigt. Wie es im Film aussieht, zeigt Schritt 5.",
     to_step3: "Zu den Keyframes",
     sharpen_amount_tip: "Stärke der Schärfung (0,3 ist die Vorgabe; mehr für weiche Landschaften, weniger oder aus für Sternenhimmel).",
     own_size: "Eigene Größe: {size} (unter „Erweitert“). Ein Klick auf eine Karte nimmt wieder deren Größe.",
@@ -1055,6 +1073,7 @@ pub static DE: Texts = Texts {
     saved: "gespeichert",
     auto_keyframe: "automatisch",
     auto_locked: "schreibgeschützt",
+    xmp_unreadable: "XMP nicht lesbar",
     make_auto: "Wieder automatisch",
     make_auto_tip: "Dieser Keyframe folgt wieder den bearbeiteten (Auto-Übergang): seine Einstellungen werden aus den Nachbarn überblendet und gespeichert. Bearbeitest du ihn danach (hier, in LightCraft oder einem anderen Raw-Programm), gilt er wieder als bearbeitet.",
     no_exif_hint: "Die Fotos haben keine Belichtungsangaben (EXIF). Der Helligkeitsverlauf kann dadurch flacher ausfallen, als er war: in Schritt 4 lässt er sich von Hand formen.",
@@ -1075,7 +1094,7 @@ pub static DE: Texts = Texts {
     brush_size: "Größe",
     mask_linear_tip: "Ein Verlauf, zum Beispiel von oben bis zum Horizont: volle Wirkung am Anfang, keine am Ende.",
     mask_radial_tip: "Eine Ellipse, zum Beispiel um Sonne, Mond oder ein Gebäude.",
-    mask_sky_tip: "Der Himmel, in jedem Bild neu erkannt: folgt Wolken, Bäumen und dem Horizont.",
+    mask_sky_tip: "Der Himmel, von Lapsewerk erkannt; die Maske folgt Bäumen und Horizont. Steht die Kamera still, gleicht Lapsewerk sie über etwa zwei Sekunden Film aus. Bewegt sich die Kamera, gilt in jedem Bild eine eigene Maske: Dann den Himmel in der Vorschau prüfen und bei Flecken lieber einen Verlauf nehmen.",
     mask_luminance_tip: "Nur die hellen (oder dunklen) Teile, zum Beispiel ein heller Himmel ohne den Vordergrund.",
     mask_invert: "Umkehren",
     mask_remove: "Maske löschen",
@@ -1125,9 +1144,10 @@ pub static DE: Texts = Texts {
     lens_vignette_tip: "Mit dem Objektivprofil auch die dunkleren Bildecken aufhellen (wie in vielen Raw-Programmen). In Nachtserien hellt das auch das Rauschen in den Ecken auf; deshalb standardmäßig aus. Die Analyse wird danach neu gemessen.",
     camera_profile: "Farbprofil",
     camera_profile_default: "Kamera-Look (empfohlen)",
-    camera_profile_hint: "Im Zweifel beim Kamera-Look bleiben. Wenn du deine Keyframes in einer Raw-Software bearbeitet hast, nimm deren Profil, damit die Farben passen.",
+    camera_profile_hint: "Im Zweifel beim Kamera-Look bleiben. Er trifft die Farben der Kamera-JPEGs.",
+    camera_profile_see: "Wie die Farben im Film wirken, zeigt Schritt 5.",
     camera_profile_more: "Mehr zum Farbprofil",
-    camera_profile_more_text: "Der Kamera-Look trifft die Farben der Kamera-JPEGs. Die anderen Profile kommen von einer installierten Raw-Software („Kamera: …“ sind die Bildstile der Kamera). Mit einem Profil gilt der Weißabgleich „wie aufgenommen“ so, wie das Profil ihn liest. Ein Profil kann Helligkeit und Farben etwas anders wirken lassen und macht schwache Farben kräftiger – ein Sternenhimmel wird dadurch rötlicher und rauschiger und flackert leichter. Die Farb-Looks der Raw-Software rechnet Lapsewerk ohne ihre eigene Tonkurve – Kontrast wie das Standard-Profil, deshalb sieht etwa der Farb-Look „Farbe“ dem Standard-Profil sehr ähnlich. Umschalten öffnet die Serie neu; der Flackerausgleich misst immer mit dem Kamera-Look, neu gemessen werden nur Bilder mit Weißabgleich „wie aufgenommen“.",
+    camera_profile_more_text: "Der Kamera-Look trifft die Farben der Kamera-JPEGs. Hast du deine Keyframes in einer Raw-Software bearbeitet, passt deren Profil besser; ist es installiert, empfiehlt Lapsewerk es hier. Die anderen Profile kommen von einer installierten Raw-Software („Kamera: …“ sind die Bildstile der Kamera). Mit einem Profil gilt der Weißabgleich „wie aufgenommen“ so, wie das Profil ihn liest. Ein Profil kann Helligkeit und Farben etwas anders wirken lassen und macht schwache Farben kräftiger – ein Sternenhimmel wird dadurch rötlicher und rauschiger und flackert leichter. Die Farb-Looks der Raw-Software rechnet Lapsewerk ohne ihre eigene Tonkurve – Kontrast wie das Standard-Profil, deshalb sieht etwa der Farb-Look „Farbe“ dem Standard-Profil sehr ähnlich. Umschalten öffnet die Serie neu; der Flackerausgleich misst immer mit dem Kamera-Look, neu gemessen werden nur Bilder mit Weißabgleich „wie aufgenommen“.",
     camera_profile_unmatched: "Für deine Kamera ist dieses Profil noch nicht abgeglichen – es kann dunkler wirken.",
     camera_profile_look_curve: "Wirkt im Kontrast wie das Standard-Profil.",
     camera_profile_look_curve_tip: "Lapsewerk rechnet diesen Farb-Look ohne seine eigene Tonkurve – Kontrast wie das Standard-Profil.",
@@ -1483,10 +1503,13 @@ pub static EN: Texts = Texts {
     target_queued: "Being made in the queue now (progress in the status bar). Nothing else can be exported here until then.",
     target_foreign: "{n} files named like frames that Lapsewerk did not make are there: they stay as they are and the export can't go there. Choose an empty folder.",
     sidecar_other_editor: "Frame {frames} was saved by another raw editor too. Lapsewerk develops it with its own settings in the XMP file, so that edit does not show. Adjust the keyframe here or in LightCraft – it counts as edited and is never written over.",
-    sidecar_broken_live: "The XMP file of frame {frames} was just saved damaged: Lapsewerk goes on with the look as before. Saving it again in LightCraft fixes it.",
+    sidecar_broken_live: "The XMP file of frame {frames} can no longer be read (damaged while saving?): for now the frame is no keyframe and is blended from the keyframes beside it. The file stays as it is. Saving it again fixes it.",
     sidecar_unknown: "Frame {frame} holds settings this Lapsewerk does not know ({names}, likely from a newer LightCraft): they are missing in the video, and saving this keyframe in Lapsewerk removes them from the XMP. An update of Lapsewerk takes them in.",
     sidecar_kept: "Keyframe(s) {frames}: the XMP file is read-only or linked. They keep their look and don't follow the edited ones (make the file writable to let them).",
-    sidecar_unreadable: "The XMP file of frame {frames} is damaged or from a program whose settings Lapsewerk does not know: the frame develops with the defaults. Adjusting and saving it replaces it.",
+    sidecar_unreadable: "The XMP file of frame {frames} holds no settings Lapsewerk can read (damaged, or without edits). The frame does not count as a keyframe and is blended from the keyframes beside it. The file stays as it is.",
+    sidecar_white_balance: "Frame {frame}: the white balance in the XMP file is unusable ({values}). Lapsewerk takes the camera's; the colour flicker smoothing (step 4) evens it with the neighbouring frames.",
+    colours_changed: "This project comes from an earlier Lapsewerk. Since version 0.4.4, keyframes from another raw editor look a little different: colours and shadows are closer to that editor's picture. Please check the preview. A delivery under way is best finished with 0.4.3.",
+    sky_mask_moving: "A sky mask with a moving camera: please look at the sky in the preview. If the mask has patches or jumps, use a gradient in step 3 instead.",
     project_damaged: "The project file (lapsewerk.json) was damaged: it is kept beside as lapsewerk.json.damaged and the settings start anew. Keyframes and photos are unchanged.",
     project_newer: "The project file (lapsewerk.json) is from a newer Lapsewerk or can't be read: it is left as it is and settings are not written into it.",
     frames_done_question: "This sequence is finished there already, with the same settings. Make it anew all the same?",
@@ -1571,6 +1594,8 @@ pub static EN: Texts = Texts {
     sharpen_night: "At night: beside very bright city lights or stars the sharpening can draw faint dark edges. If your movie shows them, turn it off here.",
     sharpen_strong: "strong",
     keyframes_colours: "Colours as your camera's (as its JPEG), often richer than in the other editor. Paler: lower the keyframe's saturation.",
+    keyframes_colours_profile: "Colours by the colour profile chosen in step 4.",
+    keyframes_unevened: "Shown here without the brightness evening. Step 5 shows how it looks in the video.",
     to_step3: "To the keyframes",
     sharpen_amount_tip: "How strongly to sharpen (0.3 is the default; more for soft landscapes, less or off for starry skies).",
     own_size: "Size of its own: {size} (under “Advanced”). A click on a card takes its size again.",
@@ -1715,6 +1740,7 @@ pub static EN: Texts = Texts {
     suggested: "suggested",
     saved: "saved",
     auto_locked: "read-only",
+    xmp_unreadable: "XMP unreadable",
     auto_keyframe: "automatic",
     make_auto: "Automatic again",
     make_auto_tip: "This keyframe follows the edited ones again (auto transition): its settings are blended from its neighbours and saved. Edit it afterwards (here, in LightCraft or another raw editor) and it counts as edited again.",
@@ -1736,7 +1762,7 @@ pub static EN: Texts = Texts {
     brush_size: "Size",
     mask_linear_tip: "A gradient, for example from the top to the horizon: full effect at the start, none at the end.",
     mask_radial_tip: "An ellipse, for example around the sun, the moon or a building.",
-    mask_sky_tip: "The sky, found anew in every frame: it follows clouds, trees and the horizon.",
+    mask_sky_tip: "The sky, found by Lapsewerk; the mask follows trees and the horizon. With a still camera it is averaged over about two seconds of video. With a moving camera every frame has a mask of its own: then check the sky in the preview, and with patches use a gradient instead.",
     mask_luminance_tip: "Only the bright (or dark) parts, for example a bright sky without the foreground.",
     mask_invert: "Invert",
     mask_remove: "Delete mask",
@@ -1786,9 +1812,10 @@ pub static EN: Texts = Texts {
     lens_vignette_tip: "With the lens profile, brighten the darker corners too (as many raw editors do). In night series that brightens the corners' noise too, so it is off by default. The analysis is measured again afterwards.",
     camera_profile: "Colour profile",
     camera_profile_default: "Camera look (recommended)",
-    camera_profile_hint: "When in doubt, stay with the camera look. If you edited your keyframes in raw software, take its profile so the colours match.",
+    camera_profile_hint: "When in doubt, stay with the camera look. It matches the camera's JPEGs.",
+    camera_profile_see: "Step 5 shows how the colours look in the video.",
     camera_profile_more: "More about the colour profile",
-    camera_profile_more_text: "The camera look matches the camera's JPEGs. The other profiles come from installed raw software (“Camera: …” are the camera's picture styles). With a profile, white balance “as shot” is what the profile reads. A profile can make brightness and colours look a little different and strengthens faint colours – a starry sky turns more reddish, noisier and flickers more easily. Lapsewerk develops the raw software's colour looks without their own tone curve – contrast as with the standard profile, so the colour look “Colour” looks much like the standard profile. Switching opens the series again; deflicker always measures with the camera look, and only frames with white balance “as shot” are measured again.",
+    camera_profile_more_text: "The camera look matches the camera's JPEGs. If you edited your keyframes in raw software, its profile fits better; where it is installed, Lapsewerk recommends it here. The other profiles come from installed raw software (“Camera: …” are the camera's picture styles). With a profile, white balance “as shot” is what the profile reads. A profile can make brightness and colours look a little different and strengthens faint colours – a starry sky turns more reddish, noisier and flickers more easily. Lapsewerk develops the raw software's colour looks without their own tone curve – contrast as with the standard profile, so the colour look “Colour” looks much like the standard profile. Switching opens the series again; deflicker always measures with the camera look, and only frames with white balance “as shot” are measured again.",
     camera_profile_unmatched: "This profile is not matched for your camera yet – it can look darker.",
     camera_profile_look_curve: "Looks like the standard profile in contrast.",
     camera_profile_look_curve_tip: "Lapsewerk develops this colour look without its own tone curve – contrast as with the standard profile.",
@@ -2487,6 +2514,27 @@ pub fn reason(lang: Lang, e: &str) -> String {
 /// Where a thank-you goes (PayPal.me): shown after a finished export and in the help.
 pub const COFFEE_URL: &str = "https://paypal.me/TimKramarczyk";
 
+/// Frames (from 0) counted from 1, neighbours in runs: "3, 7-9, 12"; at most eight, then "…".
+#[must_use]
+pub fn frames_list(frames: &[usize]) -> String {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for f in frames.iter().map(|f| f + 1) {
+        match runs.last_mut() {
+            Some((_, to)) if *to + 1 == f => *to = f,
+            _ => runs.push((f, f)),
+        }
+    }
+    let mut words: Vec<String> = runs
+        .iter()
+        .take(8)
+        .map(|(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") })
+        .collect();
+    if runs.len() > 8 {
+        words.push("…".into());
+    }
+    words.join(", ")
+}
+
 /// Up to five names, then how many more: "a, b, c, d, e und 2 weitere".
 #[must_use]
 pub fn names_list(lang: Lang, names: &[String]) -> String {
@@ -2513,6 +2561,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn frames_are_listed_in_runs() {
+        assert_eq!(frames_list(&[]), "");
+        assert_eq!(frames_list(&[2, 6, 7, 8, 11]), "3, 7-9, 12");
+        let many: Vec<usize> = (0..40).step_by(2).collect();
+        assert!(frames_list(&many).ends_with("15, …"));
+    }
 
     #[test]
     fn camera_profile_names_are_spelled_out_without_a_maker() {

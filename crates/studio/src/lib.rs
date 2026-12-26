@@ -483,7 +483,7 @@ pub fn white_balance_words(seq: &Sequence, plan: &DevelopPlan) -> Option<String>
             String::new()
         };
         return Some(format!(
-            "white balance: the camera's own changes from photo to photo ({} keyframe(s) follow the camera{anchors}): smoothed over about {:.0} s of video ({:.1} photos each side); frame-to-frame jitter {:.2} -> {:.2} {unit} in temperature, {:.2} -> {:.2} in tint{grey}; no photo moved more than {:.0}{} and {:.1} tint (--wb-smooth off keeps each photo's own)",
+            "white balance: its own on each photo and changing from one to the next ({} keyframe(s) \"As Shot\" or \"Auto\"{anchors}): smoothed over about {:.0} s of video ({:.1} photos each side); frame-to-frame jitter {:.2} -> {:.2} {unit} in temperature, {:.2} -> {:.2} in tint{grey}; no photo moved more than {:.0}{} and {:.1} tint (--wb-smooth off keeps each photo's own)",
             w.frames_following,
             lapsewerk_core::whitebalance::WINDOW_SECONDS,
             2.0 * w.sigma,
@@ -1083,6 +1083,9 @@ pub struct Corrected {
     /// Dust spots found while their removal is off ([`MeasureSettings::dust_hint`]); `Some(0)`:
     /// looked for, none; `None`: not looked for.
     pub dust_seen: Option<usize>,
+    /// With a sky mask: the parts of the series in which the camera moves (first and last frame, from 0), where
+    /// each frame's sky is found in it alone and the mask should be looked at. Empty: still, or no sky mask.
+    pub sky_moving: Vec<(usize, usize)>,
     /// The size the frames render at (aspect ratio) and the video settings, its orientation fitted.
     pub size: (usize, usize),
     pub render: RenderArgs,
@@ -1703,6 +1706,46 @@ fn dark_colour_jumps(colour: &[Option<(f64, f64)>], perceived: &[Option<f64>]) -
 /// The change of brightness as seen (stops) from which the colour flicker is said in parts too.
 const COLOUR_PARTS_STOPS: f64 = 3.0;
 
+/// What the log says of sidecars that need a word before the photos are measured: those nothing can be read from
+/// ([`Sequence::unreadable_sidecars`]), and white balances no photo can be set to
+/// ([`Sequence::unusable_white_balance`]).
+#[must_use]
+pub fn sidecar_words(seq: &Sequence) -> Vec<String> {
+    let mut out = Vec::new();
+    let unreadable = seq.unreadable_sidecars();
+    if !unreadable.is_empty() {
+        out.push(format!(
+            "keyframes:     the sidecar of frame(s) {} (from 1) holds no settings Lapsewerk can read (damaged, or without edits): not counted as a keyframe, the frame is blended from the keyframes beside it; the file is left as it is",
+            frames_said(&unreadable)
+        ));
+    }
+    // One line per value, with its frames (a whole series may have it).
+    let mut values: Vec<(String, Vec<usize>)> = Vec::new();
+    for (f, bad) in seq.unusable_white_balance() {
+        let said = bad.join(", ");
+        match values.iter_mut().find(|(s, _)| *s == said) {
+            Some((_, frames)) => frames.push(f),
+            None => values.push((said, vec![f])),
+        }
+    }
+    for (said, frames) in values.iter().take(5) {
+        out.push(format!(
+            "keyframes:     the white balance in the sidecar of frame(s) {} (from 1) is unusable ({said}): not taken, the camera's stands in (--wb-smooth evens it with its neighbours)",
+            frames_said(frames)
+        ));
+    }
+    if values.len() > 5 {
+        out.push(format!(
+            "keyframes:     … and {} more unusable white balance values",
+            values.len() - 5
+        ));
+    }
+    out
+}
+
+/// What the command line says when a series was worked on before 0.4.4 ([`cache::colours_changed`]).
+pub const COLOURS_CHANGED_WORDS: &str = "note:          this series was last worked on with an earlier Lapsewerk; since 0.4.4 keyframes from another raw editor look a little different (colours and shadows closer to that editor's picture): check a preview, and finish a delivery under way with 0.4.3";
+
 /// Frames (counted from 0) as the log lists them, from 1: `[1, 5, 9]`; a long list in runs, `[1-83, 85-230]`,
 /// and past a dozen runs cut short with how many there are in all.
 #[must_use]
@@ -1732,11 +1775,17 @@ pub fn frames_said(frames: &[usize]) -> String {
 
 /// Says what of the keyframes' edits from another raw editor develops differently than its sliders
 /// alone say: the deepest shadows lifted further ([`Sequence::deep_shadows`]), and their masks, which
-/// of them develop and what is left out ([`Sequence::keyframe_masks`]).
-pub(crate) fn note_keyframe_edits(seq: &Sequence, rep: &dyn Reporter) {
+/// of them develop and what is left out ([`Sequence::keyframe_masks`]), and how a sky mask finds the sky
+/// ([`Sequence::sky_camera`]). The parts in which the camera moves under a sky mask.
+pub(crate) fn note_keyframe_edits(
+    seq: &mut Sequence,
+    plan: &DevelopPlan,
+    rep: &dyn Reporter,
+) -> Vec<(usize, usize)> {
+    let camera = seq.sky_camera(plan);
     if let Some(stops) = seq.deep_shadows() {
         rep.note(&format!(
-            "shadows:       keyframes from another raw editor: their Shadows lift the deepest parts further, as there (up to {stops:+.1} stops at full Shadows)"
+            "shadows:       keyframes from another raw editor: their Shadows lift the deepest parts further, as there (up to {stops:+.1} stops at full Shadows), and darken less where negative"
         ));
     }
     // One line per set of masks, with the keyframes that have it (a sequence whose every frame has a sidecar
@@ -1757,13 +1806,7 @@ pub(crate) fn note_keyframe_edits(seq: &Sequence, rep: &dyn Reporter) {
                 let kinds = m
                     .kinds
                     .iter()
-                    .map(|k| {
-                        if k == "sky" {
-                            "sky, found in each frame".to_owned()
-                        } else {
-                            k.clone()
-                        }
-                    })
+                    .map(|k| if k == "sky" { "sky".to_owned() } else { k.clone() })
                     .collect::<Vec<_>>()
                     .join(", ");
                 if m.left_out.is_empty() {
@@ -1805,6 +1848,52 @@ pub(crate) fn note_keyframe_edits(seq: &Sequence, rep: &dyn Reporter) {
             at.join(", ")
         ));
     }
+    let Some(camera) = camera else {
+        return Vec::new();
+    };
+    for line in sky_words(&camera) {
+        rep.note(&line);
+    }
+    camera.moving
+}
+
+/// How a sky mask finds the sky, for the log: evened over time where the camera stands still, in each frame alone
+/// where it moves, and there the advice to look at it.
+fn sky_words(camera: &lapsewerk_develop::SkyCamera) -> Vec<String> {
+    if camera.moving.is_empty() {
+        return vec![
+            "sky mask:      the camera stands still: the sky is found on every 4th photo and averaged over about 2 s of video"
+                .to_owned(),
+        ];
+    }
+    let mut at: Vec<String> = camera
+        .moving
+        .iter()
+        .take(6)
+        .map(|(a, b)| {
+            if a == b {
+                (a + 1).to_string()
+            } else {
+                format!("{}-{}", a + 1, b + 1)
+            }
+        })
+        .collect();
+    if camera.moving.len() > at.len() {
+        at.push(format!("… ({} parts)", camera.moving.len()));
+    }
+    let how = if camera.still {
+        format!(
+            "the camera moves in photos {}: the sky is found in each photo alone there, elsewhere averaged over about 2 s of video, with a gradual change in between",
+            at.join(", ")
+        )
+    } else {
+        "the camera moves: the sky is found in each photo alone".to_owned()
+    };
+    vec![
+        format!("sky mask:      {how}"),
+        "hint:          a moving camera with a sky mask: look at the sky in the preview; where the mask has patches or jumps, use a gradient instead"
+            .to_owned(),
+    ]
 }
 
 /// Says how far the keyframes' own settings change the brightness (`edits`, stops per frame), when
@@ -1913,7 +2002,7 @@ pub fn correct(
         r.video.width, r.video.height, r.position.0, r.position.1
     ));
     note_upscale(seq, &r, rep);
-    note_keyframe_edits(seq, rep);
+    let sky_moving = note_keyframe_edits(seq, plan, rep);
     if let Some(hint) = night_look_hint(seq, a) {
         rep.note(&hint);
     }
@@ -2466,6 +2555,7 @@ pub fn correct(
         verified_seen,
         dust,
         dust_seen,
+        sky_moving,
         size,
         render: r,
     })
@@ -2530,6 +2620,7 @@ pub fn reuse(
         verified_seen: None,
         dust,
         dust_seen: c.dust_seen,
+        sky_moving: c.sky_moving.clone(),
         size: c.size,
         render: r,
     }))

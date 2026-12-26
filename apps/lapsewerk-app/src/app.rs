@@ -496,8 +496,14 @@ pub struct ProjectState {
     pub sidecar_keyframes: Vec<usize>,
     /// What the edited keyframes' sidecars held when the untouched ones last followed them.
     pub edited_seen: String,
-    /// Keyframes whose sidecar can't be read (they develop with the defaults).
+    /// Frames whose sidecar can't be read: no keyframes, blended from their neighbours.
     pub unreadable: Vec<usize>,
+    /// Keyframes whose sidecar names a temperature or tint no photo can be set to, with those values: the
+    /// camera's white balance stands in.
+    pub unusable_wb: Vec<(usize, Vec<String>)>,
+    /// The project file's settings as they were on opening; one saved before 0.4.4 names no version
+    /// there ([`lapsewerk_studio::cache::colours_changed`]).
+    pub saved_before: Option<Value>,
     /// Keyframes holding settings this version does not know (a newer LightCraft's), with them.
     pub unknown: Vec<(usize, Vec<String>)>,
     /// Keyframes saved by another raw editor beside Lapsewerk's settings (that editor's edit does not show).
@@ -1751,6 +1757,7 @@ impl ProjectState {
     pub fn app_settings(&self) -> Value {
         let f = &self.finish;
         let mut v = json!({
+            (lapsewerk_studio::cache::SAVED_WITH): env!("CARGO_PKG_VERSION"),
             "reached": self.reached,
             "skip": [self.skip.0, self.skip.1],
             "skipForeign": self.skip_foreign,
@@ -1796,6 +1803,8 @@ impl ProjectState {
 
     fn apply_app_settings(&mut self, v: &Value) {
         let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64);
+        // Kept with the version it names, too: an old analysis beside it alone would say it again.
+        self.saved_before = Some(v.clone());
         // The last "Measure result", for the corrections it measured (shown again when the same
         // ones come back).
         if let Some(m) = v.get("measured").filter(|m| m.is_object()) {
@@ -2436,6 +2445,8 @@ impl App {
             edited_seen: String::new(),
             sidecar_keyframes: Vec::new(),
             unreadable: Vec::new(),
+            unusable_wb: Vec::new(),
+            saved_before: None,
             unknown: Vec::new(),
             other_editor: Vec::new(),
             keyframe_profile: None,
@@ -3528,24 +3539,18 @@ impl App {
         let Some(seq) = p.seq.clone() else { return };
         let sidecars: Vec<(usize, PathBuf)> = {
             let s = lock(&seq);
-            s.keyframe_frames()
+            s.sidecar_frames()
                 .into_iter()
                 .filter_map(|f| s.sidecar(f).map(|path| (f, path)))
                 .collect()
         };
         let mut changed = Vec::new();
-        // Seen for the first time: damaged then means damaged when opened (said as on opening),
-        // not "just saved damaged".
-        let mut first = Vec::new();
         for (f, path) in sidecars {
             let time = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
             // First seen (just opened, or after a task kept this from looking): read again too, so a
             // save while measuring is not taken for the time it was seen at; equal settings say nothing.
             match p.watched.insert(f, time) {
-                None => {
-                    first.push(f);
-                    changed.push(f);
-                }
+                None => changed.push(f),
                 Some(before) if before != time => changed.push(f),
                 Some(_) => {}
             }
@@ -3555,21 +3560,19 @@ impl App {
         for f in changed {
             let mut s = lock(&seq);
             let before = format!("{:?}", s.settings(f).ok());
-            // Saved damaged (cut off, not a sidecar any more): said at once, not passed over; the
-            // look as before stays until it is saved whole again.
-            // Read again, and readable as a sidecar (one cut short or not text reads "fine" but
-            // holds no settings: said, as on opening).
-            if s.reload_keyframe(f).is_err() || s.unreadable_sidecars().contains(&f) {
-                if first.contains(&f) {
-                    if !p.unreadable.contains(&f) {
-                        p.unreadable.push(f);
-                    }
-                } else {
+            // Damaged now (cut off, not a sidecar any more, one cut short that reads "fine" but holds no
+            // settings): no keyframe any longer, blended from its neighbours until it is saved whole again.
+            // Said at once where it was one; a file that never held settings (a rating) says nothing.
+            if s.unreadable_sidecars().contains(&f) || s.reload_keyframe(f).is_err() {
+                if p.sidecar_keyframes.contains(&f) {
                     broken.push(f);
+                } else if !p.unreadable.contains(&f) {
+                    p.unreadable.push(f);
                 }
                 continue;
             }
-            if format!("{:?}", s.settings(f).ok()) != before {
+            // Whole again: a keyframe again, whatever it holds.
+            if p.unreadable.contains(&f) || format!("{:?}", s.settings(f).ok()) != before {
                 let print = lapsewerk_studio::cache::sidecar_print(&s, f);
                 p.untouched.retain(|(u, was)| *u != f || *was == print);
                 edited.push(f);
@@ -3577,17 +3580,13 @@ impl App {
         }
         if !broken.is_empty() {
             let t = self.lang.t();
-            let list: Vec<String> = broken.iter().map(|f| (f + 1).to_string()).collect();
-            if let Some(p) = &mut self.project {
-                for f in &broken {
-                    if !p.unreadable.contains(f) {
-                        p.unreadable.push(*f);
-                    }
-                }
-            }
-            self.say(t.sidecar_broken_live.replace("{frames}", &list.join(", ")), true);
+            self.say(
+                t.sidecar_broken_live
+                    .replace("{frames}", &crate::text::frames_list(&broken)),
+                true,
+            );
         }
-        if edited.is_empty() {
+        if edited.is_empty() && broken.is_empty() {
             return;
         }
         self.replan();
@@ -3603,9 +3602,11 @@ impl App {
         if let Some(f) = editing {
             self.edit_frame(f);
         }
-        let t = self.lang.t();
-        let list: Vec<String> = edited.iter().map(|f| (f + 1).to_string()).collect();
-        self.say(t.lightcraft_reloaded.replace("{n}", &list.join(", ")), false);
+        if broken.is_empty() {
+            let t = self.lang.t();
+            let list: Vec<String> = edited.iter().map(|f| (f + 1).to_string()).collect();
+            self.say(t.lightcraft_reloaded.replace("{n}", &list.join(", ")), false);
+        }
         self.ctx.request_repaint();
     }
 
@@ -3736,6 +3737,7 @@ impl App {
             p.sidecar_keyframes = s.keyframe_frames();
             p.other_editor = s.other_editor_beside();
             p.unknown = s.unknown_settings();
+            p.unusable_wb = s.unusable_white_balance();
             odd.retain(|f| !p.other_editor.contains(f));
             p.camera_only = s.camera_only_keyframes();
             (s.plan(lapsewerk_core::keyframes::Interpolation::Smooth), odd)
@@ -3941,6 +3943,20 @@ impl App {
                 p.keyframe_profile = o.seq.keyframes_camera_profile();
                 p.sidecar_keyframes = o.seq.keyframe_frames();
                 p.unknown = o.seq.unknown_settings();
+                p.unusable_wb = o.seq.unusable_white_balance();
+                // Worked on before 0.4.4 with keyframes from another raw editor: their colours differ a
+                // little now. Said once (saved now, the project names this version).
+                if lapsewerk_studio::cache::colours_changed(&o.seq, &p.folder, p.saved_before.as_ref()) {
+                    p.project_note = Some(t.colours_changed.to_owned());
+                    save = true;
+                    if self.message.is_none() {
+                        self.message = Some(Message {
+                            text: t.colours_changed.to_owned(),
+                            error: false,
+                            at: Instant::now(),
+                        });
+                    }
+                }
                 let mut odd = o.seq.unreadable_sidecars();
                 odd.retain(|f| !p.other_editor.contains(f));
                 p.unreadable = odd;

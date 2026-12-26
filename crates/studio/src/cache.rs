@@ -468,6 +468,8 @@ pub fn analyse_cached(
     let mut v = to_json(&a);
     if let Some(o) = v.as_object_mut() {
         o.insert("key".into(), Value::String(key));
+        // Which Lapsewerk measured it: a file without is from before 0.4.4 ([`colours_changed`]).
+        o.insert("version".into(), Value::String(env!("CARGO_PKG_VERSION").into()));
         o.insert("photos".into(), Value::String(photos));
         o.insert("cameraProfile".into(), Value::String(profile_text(seq)));
         o.insert(
@@ -494,6 +496,28 @@ pub fn analyse_cached(
     }
     Ok(a)
 }
+
+/// Whether the series in `folder` was worked on with Lapsewerk before 0.4.4 and develops with keyframes from
+/// another raw editor: their colours come out somewhat different since then, which is said once (the analysis
+/// kept here, or the project the app saves, then names the version). `app`: the project file's app settings.
+/// Ask after the plan is made and before the analysis.
+#[must_use]
+pub fn colours_changed(seq: &Sequence, folder: &Path, app: Option<&Value>) -> bool {
+    if seq.deep_shadows().is_none() || app.is_some_and(|a| a.get(SAVED_WITH).is_some()) {
+        return false;
+    }
+    match std::fs::read_to_string(folder.join(FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    {
+        Some(kept) => kept.get("version").is_none(),
+        // No analysis kept: a project the app saved (it notes the step reached, or its export's command).
+        None => app.is_some_and(|a| a.get("reached").is_some() || a.get("render").is_some()),
+    }
+}
+
+/// The entry of a project's app settings naming the Lapsewerk that saved it ([`colours_changed`]).
+pub const SAVED_WITH: &str = "savedWith";
 
 /// Keeps the analysis made with `before` for `after` when the two develop every frame alike, as
 /// after writing keyframes that hold what the plan already gave there: nothing measured changed.
@@ -697,10 +721,13 @@ pub fn follow_edited(
     });
     // A read-only, linked or hard-linked sidecar is someone's arrangement: never written over, so
     // its keyframe counts as edited (it stays in the list, so it can be said every time).
+    let unreadable = seq.unreadable_sidecars();
     let active: Vec<usize> = untouched
         .iter()
         .map(|(f, _)| *f)
         .filter(|f| seq.sidecar_rewritable(*f))
+        // One damaged since is no longer what was made here: left as it is.
+        .filter(|f| !unreadable.contains(f))
         .collect();
     if active.is_empty() {
         return Ok(None);
@@ -767,15 +794,12 @@ pub fn edited_keyframes_in(seq: &Sequence, folder: &Path) -> Vec<usize> {
         _ => Vec::new(),
     };
     with_marked(seq, &mut untouched);
-    // A sidecar nothing can read (damaged, or another program's) edits nothing, nor one holding only
-    // the camera's white balance ("as shot", as raw editors write it for a photo nobody edited).
-    let unreadable = seq.unreadable_sidecars();
+    // A sidecar holding only the camera's white balance ("as shot", as raw editors write it for a photo
+    // nobody edited) edits nothing.
     let camera_only = seq.camera_only_keyframes();
     seq.keyframe_frames()
         .into_iter()
-        .filter(|f| {
-            !untouched.iter().any(|(u, _)| u == f) && !unreadable.contains(f) && !camera_only.contains(f)
-        })
+        .filter(|f| !untouched.iter().any(|(u, _)| u == f) && !camera_only.contains(f))
         .collect()
 }
 
@@ -971,7 +995,7 @@ pub fn correct_cached(
     {
         rep.note("corrections:   as worked out before (same photos, keyframes and settings)");
         // What a fresh run says before its corrections, said here too.
-        crate::note_keyframe_edits(seq, rep);
+        let sky_moving = crate::note_keyframe_edits(seq, plan, rep);
         if let Some(hint) = crate::night_look_hint(seq, a) {
             rep.note(&hint);
         }
@@ -1020,6 +1044,7 @@ pub fn correct_cached(
             verified_seen: None,
             dust: None,
             dust_seen,
+            sky_moving,
             size,
             render: r,
         });
@@ -1403,6 +1428,76 @@ mod tests {
         let mut marked = Vec::new();
         with_marked(&seq, &mut marked);
         assert_eq!(marked.iter().map(|(f, _)| *f).collect::<Vec<_>>(), [2]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A damaged sidecar is no keyframe, is said, and stays as it is while the automatic keyframes follow the
+    /// edited ones, also where an old project file still lists its frame as automatic.
+    #[test]
+    fn a_damaged_sidecar_is_left_alone_and_said() {
+        let dir = std::env::temp_dir().join(format!("lapsewerk-studio-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths: Vec<std::path::PathBuf> = (0..5)
+            .map(|i| {
+                let p = dir.join(format!("f{i:03}.jpg"));
+                let mut bytes = include_bytes!("../../develop/tests/data/frame.jpg").to_vec();
+                bytes.extend_from_slice(format!("frame {i}").as_bytes());
+                std::fs::write(&p, bytes).unwrap();
+                p
+            })
+            .collect();
+        let mut seq = Sequence::open(&paths).unwrap();
+        for f in [0, 1, 4] {
+            let mut d = seq.settings(f).unwrap();
+            d.light.exposure = 1.0;
+            seq.save_keyframe(f, d).unwrap();
+        }
+        let damaged = paths[2].with_extension("xmp");
+        std::fs::write(&damaged, b"<x:xmpmeta cut sho").unwrap();
+        assert_eq!(edited_keyframes_in(&seq, &dir), [0, 1, 4]);
+        assert!(crate::sidecar_words(&seq).iter().any(|w| w.contains("[3]")));
+        let mut untouched = vec![(1, String::new()), (2, String::new())];
+        assert!(
+            follow_edited(&mut seq, &mut untouched, "", None)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(std::fs::read(&damaged).unwrap(), b"<x:xmpmeta cut sho");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Said for a series worked on before 0.4.4 with keyframes from another raw editor, and only then.
+    #[test]
+    fn changed_colours_are_said_once_and_only_where_they_changed() {
+        let dir = std::env::temp_dir().join(format!("lapsewerk-studio-colours-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("f000.jpg");
+        std::fs::write(&photo, include_bytes!("../../develop/tests/data/frame.jpg")).unwrap();
+        let old_app = json!({"reached": 3});
+        let new_app = json!({"reached": 3, SAVED_WITH: "0.4.4"});
+        let said = |app: Option<&Value>| {
+            let seq = Sequence::open(std::slice::from_ref(&photo)).unwrap();
+            seq.plan(lapsewerk_core::keyframes::Interpolation::Smooth)
+                .unwrap();
+            colours_changed(&seq, &dir, app)
+        };
+        assert!(!said(Some(&old_app)), "no keyframe from elsewhere");
+        std::fs::write(
+            photo.with_extension("xmp"),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.5"/></rdf:RDF></x:xmpmeta>"#,
+        )
+        .unwrap();
+        assert!(said(Some(&old_app)), "a project of the app");
+        assert!(!said(Some(&new_app)), "saved with this version");
+        assert!(!said(None), "a new series");
+        // An analysis kept: it says which version measured.
+        std::fs::write(dir.join(FILE), r#"{"key":"x"}"#).unwrap();
+        assert!(said(None), "measured before 0.4.4");
+        assert!(!said(Some(&new_app)), "said on opening, not measured again yet");
+        std::fs::write(dir.join(FILE), r#"{"key":"x","version":"0.4.4"}"#).unwrap();
+        assert!(!said(None) && !said(Some(&old_app)), "said by the last run");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

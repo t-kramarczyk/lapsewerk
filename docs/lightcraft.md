@@ -1,7 +1,7 @@
 # LightCraft integration
 
 Lapsewerk develops frames with [LightCraft](https://github.com/storytold/lightcraft) (MIT OR Apache-2.0),
-used as a git dependency pinned to one commit of [`t-kramarczyk/lightcraft-lapsewerk`](https://github.com/t-kramarczyk/lightcraft-lapsewerk) (`f88e612`:
+used as a git dependency pinned to one commit of [`t-kramarczyk/lightcraft-lapsewerk`](https://github.com/t-kramarczyk/lightcraft-lapsewerk) (`a15e240`:
 upstream `db37923ad` of 21.12.2026 plus additive patches, see its `LAPSEWERK.md`). Cargo fetches it with the git CLI (`.cargo/config.toml`).
 
 ## What is used
@@ -18,12 +18,24 @@ upstream `db37923ad` of 21.12.2026 plus additive patches, see its `LAPSEWERK.md`
 | `SourceRef::File::max_edge` | Loading the source at the size the output needs (+25 %, `no_binning_below`) |
 | `lightcraft_raw::decode` + `normalized` | Raw sensor brightness, to verify exposure steps |
 | `look_profiles::read_based_xmp`, `color_table::look_table::{decode, stacked}`, `profiles::Look::apply_to` (patch) | A profile written as XMP that builds on a DCP (`crs:CameraProfile` + `crs:LookTable`): the DCP with its own look table and then the file's, the file's settings on every render (`camera_profile::read_for`) |
-| `sidecar::find_sidecar` | Which frames are keyframes (have an XMP sidecar), by LightCraft's own naming rules |
+| `sidecar::find_sidecar` | Which frames are keyframes (have an XMP sidecar with develop settings), by LightCraft's own naming rules. One `parse_sidecar` can't read, or finds no settings in, is none (`Sequence::unreadable_sidecars`) |
 | `crs_masks::masks` (patch: point colours reported) | The keyframes' masks from another raw editor, what develops and what is left out (`masks::foreign`, log line `masks:`) |
-| `RenderJob::with_deep_shadows` (patch) | Keyframes edited in another raw editor: positive Shadows lifts the deepest neighbourhoods further, as that editor does (`DEEP_SHADOWS`) |
+| `RenderJob::with_deep_shadows` (patch) | Keyframes edited in another raw editor: positive Shadows lifts the deepest neighbourhoods further, closer to that editor's pictures (`DEEP_SHADOWS`); negative Shadows is given at half (`NEGATIVE_SHADOWS`). Both fitted to finished pictures of our own series, see *Tuned numbers* |
+| `crs::to_partial` (patch) | A keyframe's white balance "Auto" with its Kelvin and tint is that Kelvin; where it differs from photo to photo, the white balance smoothing applies as for "As Shot" (`Sequence::wb_follows_camera`). A temperature or tint out of reach counts as not given (`Sequence::unusable_white_balance`) |
+| `finish::apply_vignette` (patch) | A lightening vignette is a gain: black corners stay black |
+| `pipeline::local::late_tables` (patch) | A camera profile's tables (a chosen DCP's on every raw, and those a DNG brings itself) are applied after the white balance, as the DNG specification orders it; no values per camera, no calibration of bodies |
 | `Session::export_job` → `RenderJob::run` | Detached renders on worker threads: linear float Rec. 2020 for measuring, 16-bit sRGB for export |
 
 Nothing is written by these calls: no LightCraft library, no sidecars.
+
+## Tuned numbers
+
+Some numbers come neither from a specification nor from a measurement of a camera. They were fitted so that Lapsewerk comes close to
+finished pictures of our own series that had been developed in another raw editor with the same sidecars: the exposure offsets
+of Sony bodies (`CAMERA_EV` in LightCraft, since 0.4.1), `DEEP_SHADOWS` (since 0.4.2; 1.6 stops from 0.4.4) and
+`NEGATIVE_SHADOWS` (from 0.4.4). The layout of a profile XMP's look table (since 0.4.2) was worked out from installed profile files,
+not from a published description; Lapsewerk ships none of them and reads the user's own at run time. Details, and what was not kept
+apart while doing so, are in LightCraft's `LAPSEWERK.md` ("where the tuned numbers and the look-table format come from").
 
 ## Rules
 

@@ -78,14 +78,17 @@ Auf der **Startseite** wählst du den Ordner mit der Fotoserie (oder ziehst ihn 
    Doppelklick setzt einen Regler zurück. *Übertragen …* kopiert angehakte Gruppen (Belichtung
    und Weißabgleich sind zuerst aus) auf angehakte Keyframes und speichert sie.
    **Masken** wirken nur auf einen Teil des Bildes: *Verlauf* (Anfang und Ende im Bild ziehen, auch schräg),
-   *Radial* (Mitte und Ränder ziehen), *Himmel* (in jedem Bild neu erkannt), *Helligkeit* (nur helle oder dunkle
-   Teile) und *Pinsel* (im Bild malen oder radieren, mit Größe und weicher Kante; jeder Strich lässt sich
-   rückgängig machen). Jede Maske hat eigene Regler und lässt sich umkehren. Zwischen Keyframes blenden Masken weich über, auch
+   *Radial* (Mitte und Ränder ziehen), *Himmel* (von Lapsewerk erkannt; bei bewegter Kamera den Himmel in der
+   Vorschau prüfen und bei Flecken lieber einen Verlauf nehmen), *Helligkeit* (nur helle oder dunkle Teile) und
+   *Pinsel* (im Bild malen oder radieren, mit Größe und weicher Kante; jeder Strich lässt sich rückgängig machen). Jede Maske hat eigene Regler und lässt sich umkehren. Zwischen Keyframes blenden Masken weich über, auch
    ihre Lage; ein Keyframe ohne die Maske lässt sie aus- oder einblenden. Zugeordnet wird nach dem Namen der Maske.
    Für alles, was die App nicht selbst kann (z. B. Kurvenpunkte), öffnet *In LightCraft öffnen*
    den Keyframe dort. Speichere in LightCraft die Metadaten in die Datei (oder schalte das automatische XMP-Schreiben
    ein): Lapsewerk bemerkt das und übernimmt die Änderungen von selbst. Ein anderes LightCraft-Programm wählst du mit
-   der Umgebungsvariablen `LAPSEWERK_LIGHTCRAFT`. Ist eine XMP-Datei beschädigt, steht das über der Liste.
+   der Umgebungsvariablen `LAPSEWERK_LIGHTCRAFT`. Ist eine XMP-Datei beschädigt oder ohne
+   Bearbeitung, steht das über der Liste: Das Bild zählt dann nicht als Keyframe und wird aus den Nachbarn übergeblendet, die
+   Datei bleibt, wie sie ist. Speicherst du das Bild selbst als Keyframe, legt Lapsewerk von einer beschädigten Datei vorher eine
+   Kopie daneben (`….xmp.bak-…`). Die Bilder in Schritt 3 sind noch ohne Helligkeitsausgleich; wie der Film aussieht, zeigt Schritt 5.
 4. **Feinschliff:** Schalter für Flackern (mit Stärke von sanft bis kräftig), Tag ↔ Nacht (bei Sonnenauf-/-untergang schon an – außer
    du hast zwei oder mehr Keyframes bearbeitet, z. B. in einem anderen Raw-Programm: dann bestimmen sie die Helligkeit),
    „Zu dunkle Serie automatisch aufhellen“, „Video nachschärfen“ (an, Stärke 0,3; Regler bis 2: Kanten klarer, Rauschen bleibt; bei Serien von Tag bis Nacht zur Nacht
@@ -103,8 +106,9 @@ Auf der **Startseite** wählst du den Ordner mit der Fotoserie (oder ziehst ihn 
    „wie aufgenommen“ gilt dann so, wie dieses Profil ihn liest (wie in der Raw-Software). Ein Profil kann Helligkeit
    und Farben etwas anders wirken lassen; schwache Farben macht es kräftiger, eine Sternennacht wird dadurch rötlicher
    und rauschiger (so rechnet das Profil selbst). Für Kameras, deren Helligkeit unter dem Grundprofil der Raw-Software
-   noch nicht vermessen ist, steht gelb „noch nicht abgeglichen – es kann dunkler wirken“. Im Zweifel beim Kamera-Look
-   bleiben; den Rest erklären „Mehr zum Farbprofil“ und die Hilfe (?). Den Namen aus der Profildatei zeigt der Tooltip.
+   noch nicht vermessen ist, steht gelb „noch nicht abgeglichen – es kann dunkler wirken“. Nennen deine Keyframes kein Profil,
+   im Zweifel beim Kamera-Look bleiben. Wie die Farben im Film wirken, zeigt Schritt 5; den Rest
+   erklären „Mehr zum Farbprofil“ und die Hilfe (?). Den Namen aus der Profildatei zeigt der Tooltip.
    Umschalten öffnet die Serie neu; der Flackerausgleich misst immer mit dem Kamera-Look, neu gemessen werden nur Bilder
    mit Weißabgleich „wie aufgenommen“. Ist die gewählte Profildatei nicht mehr da (Raw-Software aktualisiert, anderer
    Mac), steht das gelb unter der Auswahl, und die App rechnet mit dem Kamera-Look; die Wahl bleibt gespeichert, und
@@ -159,7 +163,9 @@ Kommandozeile nutzt die geladene Datenbank; die Zeile `lens:` im Log und „Obje
 (automatischer Weißabgleich), wird jedes Foto ein wenig wärmer oder kühler – im Film flackern dann die Farben. Das
 zeigt sich nur, wenn jedes Foto eine XMP-Datei mit „Wie aufgenommen“ (oder „Automatisch“) hat, etwa nach dem Speichern
 aller Metadaten in einer Raw-Software; ohne solche Dateien nimmt Lapsewerk für alle Bilder den Weißabgleich des ersten
-Keyframes, dann flackert nichts. Steht in einer solchen XMP-Datei nichts außer diesem Weißabgleich, gilt das Foto nicht
+Keyframes, dann flackert nichts. Steht neben „Automatisch“ die ermittelte Farbtemperatur, gilt seit 0.4.4 genau diese: Ist sie in
+allen Fotos gleich, bleibt sie unverändert, springt sie von Foto zu Foto, wird sie ebenso geglättet. Unmögliche Werte (0, keine Zahl,
+außerhalb von 2000 bis 50000 K) zählen nicht und werden gemeldet; dort gilt der Weißabgleich der Kamera. Steht in einer solchen XMP-Datei nichts außer „Wie aufgenommen“ oder „Automatisch“ ohne Farbtemperatur, gilt das Foto nicht
 als bearbeiteter Keyframe: Es legt weder Look noch Helligkeit fest, „Tag ↔ Nacht“, das automatische Aufhellen und der
 Grundlook bleiben wie bei einer Serie ohne XMP; nur der Weißabgleich folgt dort der Kamera (und wird geglättet). Lapsewerk gleicht Farbtemperatur und Tönung über etwa zwei Sekunden Film aus (bei
 25 Bildern/s etwa 50 Bilder). Ein einzelnes Bild, das stark abweicht, wird zu seinen Nachbarn gezogen; ein langsamer
@@ -284,9 +290,12 @@ Lapsewerk deshalb den Kamera-Look (Hinweis in Schritt 4 und im Protokoll `hint:`
 dessen Skala, wie in der Raw-Software. Erst an ein paar Bildern
 vergleichen (Probevideo). Regler wie Klarheit und Dunst entfernen wirken in LightCraft etwas schwächer als in manchem
 anderen Programm: wer den Tag plastischer möchte, erhöht sie im Keyframe ein wenig. Angehobene Tiefen aus Keyframes
-eines anderen Raw-Programms reichen seit 0.4.2 so tief wie dort: auch die dunkelsten Stellen (ein Wald unter hellem
-Himmel) werden aufgehellt; das Protokoll sagt es in einer Zeile `shadows:`. Eine Landschaftsmaske „Himmel“ aus solchen
-Keyframes wirkt als Himmel-Maske, die Lapsewerk in jedem Bild neu findet. Andere Teile einer Landschaftsmaske (Berge,
+eines anderen Raw-Programms hellen auch die dunkelsten Stellen auf (ein Wald unter hellem Himmel), um höchstens 1,6 Blenden
+zusätzlich; negative Tiefen aus solchen Keyframes wirken nur halb so stark. Beides nähert sich dem anderen Programm an, trifft es aber
+nicht genau; das Protokoll sagt es in einer Zeile `shadows:`. Eine Landschaftsmaske „Himmel“ aus solchen
+Keyframes wirkt als Himmel-Maske, die Lapsewerk selbst findet: Steht die Kamera still, gleicht es sie über etwa zwei Sekunden Film
+aus; bewegt sie sich, bekommt jedes Bild seine eigene Maske, mit weichem Übergang dazwischen. Die Zeile `sky mask:` im Protokoll sagt,
+was gilt. Bei bewegter Kamera kann die Maske in hellen Wolken Flecken haben: den Himmel in der Vorschau prüfen und sonst einen Verlauf nehmen. Andere Teile einer Landschaftsmaske (Berge,
 Pflanzen, Wasser) und Punktfarben in einer Maske gibt es hier nicht; die Zeile `masks:` im Protokoll nennt je Keyframe,
 welche Masken wirken und was wegbleibt. Kräftige Himmel (blaue Stunde, mit Belichtung angehoben) können dabei im
 Blaukanal anschlagen und Zeichnung verlieren; dagegen hilft weniger Sättigung im Keyframe, und wer im Grading

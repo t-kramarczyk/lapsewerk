@@ -333,11 +333,15 @@ pub struct Sequence {
     profile_as_shot: Mutex<BTreeMap<usize, Option<(f64, f64)>>>,
     /// The tonal range each frame's Highlights work in ([`Self::use_hs_ranges`]); empty: each frame's own.
     hs_ranges: Vec<Option<FrameRange>>,
+    /// The sky found in the frames asked for last ([`Self::sky_seg`]).
+    skies: SkyCache,
     /// Whether the last plan's keyframes were edited in another raw editor ([`DEEP_SHADOWS`]).
     edited_elsewhere: std::sync::atomic::AtomicBool,
     /// How the white balance is smoothed over the frames, and the smoothing's Gaussian width in
     /// frames ([`Self::set_wb_smooth`]).
     wb_smooth: (WbSmooth, f64),
+    /// Which sidecars could be read ([`Self::sidecar_readable`]), with the file's time and size then.
+    readable: Mutex<BTreeMap<PathBuf, SidecarLook>>,
 }
 
 impl Sequence {
@@ -428,7 +432,9 @@ impl Sequence {
             camera_look: None,
             own_profiles: Vec::new(),
             profile_as_shot: Mutex::new(BTreeMap::new()),
+            readable: Mutex::new(BTreeMap::new()),
             hs_ranges: Vec::new(),
+            skies: SkyCache::default(),
             edited_elsewhere: std::sync::atomic::AtomicBool::new(false),
             wb_smooth: (WbSmooth::Auto, whitebalance::sigma_for_fps(25.0)),
         })
@@ -529,6 +535,7 @@ impl Sequence {
     }
 
     fn install_loader(&mut self) {
+        self.skies = SkyCache::default();
         let media = &mut self.session.media;
         media.file_loader = Some(lightcraft_engine::files::fs_loader_for_sequence(
             self.look.clone(),
@@ -687,7 +694,9 @@ impl Sequence {
 
     /// Whether `frame`'s white balance follows the camera: "as shot" or "auto" in its settings (or no
     /// sidecar), not set by hand. Such a keyframe's white is the camera's choice on that photo, which
-    /// the white balance smoothing may move; one set by hand stays exactly as set.
+    /// the white balance smoothing may move; one set by hand stays exactly as set. Another raw editor's
+    /// "Auto" is a choice made photo by photo too, also with the Kelvin it came to written beside it
+    /// (which is what the keyframe develops with).
     #[must_use]
     pub fn wb_follows_camera(&self, frame: usize) -> bool {
         let Ok(id) = self.photo(frame) else {
@@ -696,6 +705,10 @@ impl Sequence {
         self.session
             .develop_of(id)
             .is_none_or(|d| matches!(d.wb.mode, WbMode::AsShot | WbMode::Auto))
+            || self
+                .sidecar(frame)
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .is_some_and(|t| !t.contains("lc:settings") && crs_auto_white_balance(&t))
     }
 
     /// The camera of the series (its first frame's maker and model, as the catalog has them; empty
@@ -782,6 +795,7 @@ impl Sequence {
         }
         self.camera_profile = Some((id, info.clone()));
         self.camera_look = look;
+        self.skies = SkyCache::default();
         Ok(info)
     }
 
@@ -1014,9 +1028,61 @@ impl Sequence {
         d
     }
 
-    /// Frames with an XMP sidecar: the keyframes, edited in LightCraft (or another raw editor).
+    /// The keyframes: frames with an XMP sidecar holding develop settings, edited in LightCraft (or another
+    /// raw editor). One whose sidecar can't be read ([`Self::unreadable_sidecars`]) is none: it is blended
+    /// from its neighbours like any other frame, its file left as it is.
     #[must_use]
     pub fn keyframe_frames(&self) -> Vec<usize> {
+        self.sidecar_frames()
+            .into_iter()
+            .filter(|&f| self.sidecar_readable(f))
+            .collect()
+    }
+
+    /// Whether `frame`'s sidecar holds develop settings LightCraft can read. Looked at once per file
+    /// and change of it (asked for often).
+    fn sidecar_readable(&self, frame: usize) -> bool {
+        use lightcraft_engine::sidecar::parse_sidecar;
+        let Some(path) = self.sidecar(frame) else {
+            return false;
+        };
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return false;
+        };
+        let (modified, len) = (meta.modified().ok(), meta.len());
+        let lock = || {
+            self.readable
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let known = lock().get(&path).copied();
+        if let Some(k) = known
+            && modified.is_some()
+            && k.modified == modified
+            && k.len == len
+        {
+            return k.readable;
+        }
+        let readable = std::fs::read(&path)
+            .ok()
+            .and_then(|b| {
+                parse_sidecar(&String::from_utf8_lossy(&b), lightcraft_engine::crs::Target::Any).ok()
+            })
+            .is_some_and(|d| d.develop.is_some());
+        lock().insert(
+            path,
+            SidecarLook {
+                modified,
+                len,
+                readable,
+            },
+        );
+        readable
+    }
+
+    /// Frames with an XMP sidecar, whether it can be read or not.
+    #[must_use]
+    pub fn sidecar_frames(&self) -> Vec<usize> {
         use lightcraft_engine::sidecar::{SidecarNaming, find_sidecar};
         self.frames
             .iter()
@@ -1101,20 +1167,33 @@ impl Sequence {
             .collect()
     }
 
-    /// Keyframes whose sidecar holds no develop settings LightCraft can read (damaged, or written
-    /// by a program whose settings it does not know): they develop with the defaults, and say so.
+    /// Frames whose sidecar holds no develop settings LightCraft can read (damaged, or written
+    /// by a program whose settings it does not know): no keyframes, blended from their neighbours, and
+    /// said so. Their files are left as they are.
     #[must_use]
     pub fn unreadable_sidecars(&self) -> Vec<usize> {
-        use lightcraft_engine::sidecar::parse_sidecar;
+        self.sidecar_frames()
+            .into_iter()
+            .filter(|&f| !self.sidecar_readable(f))
+            .collect()
+    }
+
+    /// Keyframes whose sidecar names a temperature or tint no photo can be set to (0, not a number,
+    /// past the sliders' reach), each value as written ("Temperature 0"): taken as not given, the
+    /// camera's white balance stands in, and said so. A temperature of 0 made the picture all blue.
+    #[must_use]
+    pub fn unusable_white_balance(&self) -> Vec<(usize, Vec<String>)> {
         self.keyframe_frames()
             .into_iter()
-            .filter(|&f| {
-                self.sidecar(f)
-                    .and_then(|p| std::fs::read(p).ok())
-                    .and_then(|b| {
-                        parse_sidecar(&String::from_utf8_lossy(&b), lightcraft_engine::crs::Target::Any).ok()
-                    })
-                    .is_none_or(|d| d.develop.is_none())
+            .filter_map(|f| {
+                let text = std::fs::read_to_string(self.sidecar(f)?).ok()?;
+                // Lapsewerk's own settings win over crs values beside them.
+                if text.contains("lc:settings") {
+                    return None;
+                }
+                let props = lightcraft_meta::parse_xmp(&text).ok()?.properties;
+                let bad = lightcraft_engine::crs::unusable_white_balance(&props);
+                (!bad.is_empty()).then_some((f, bad))
             })
             .collect()
     }
@@ -1632,10 +1711,10 @@ impl Sequence {
         {
             *max_edge = needed;
         }
-        // Sky masks: the sky found in this frame by its own light (works at dusk and at night,
-        // where LightCraft's own sky heuristic finds nothing). Its sky parts become a segmentation
-        // LightCraft samples (a "sky" prompt holding the grid), for this render only: what is
-        // saved stays a sky mask, found anew in every frame.
+        // Sky masks: the sky found in the pictures by their own light (works at dusk and at night,
+        // where LightCraft's own sky heuristic finds nothing), evened over the frames around this one.
+        // Its sky parts become a segmentation LightCraft samples (a "sky" prompt holding the grid), for
+        // this render only: what is saved stays a sky mask, found anew in every render.
         let mut settings = settings;
         // A profile written as XMP: its settings on top of the frame's (its table is in the DCP).
         if let (Some((profile, _)), Some(look)) = (&self.camera_profile, &self.camera_look)
@@ -1644,7 +1723,7 @@ impl Sequence {
             look.apply_to(&mut settings);
         }
         if has_sky_mask(&settings)
-            && let Some(seg) = self.sky_seg(id, &settings)
+            && let Some(seg) = self.sky_seg(frame, &settings)
         {
             use lightcraft_engine::develop::MaskShape;
             for c in settings.masks.iter_mut().flat_map(|m| m.components.iter_mut()) {
@@ -1658,6 +1737,11 @@ impl Sequence {
                 }
             }
         }
+        // Negative Shadows from another raw editor reach less deep there (`NEGATIVE_SHADOWS`).
+        let elsewhere = self.edited_elsewhere.load(std::sync::atomic::Ordering::Relaxed);
+        if elsewhere && settings.light.shadows < 0.0 {
+            settings.light.shadows *= NEGATIVE_SHADOWS;
+        }
         job.settings = Arc::new(settings);
         job.cache = None;
         job.view_cache = None;
@@ -1670,29 +1754,20 @@ impl Sequence {
             job = job.with_hs_range(Some(range));
         }
         // Shadows edited in another raw editor reach as deep as there (`DEEP_SHADOWS`).
-        if self.edited_elsewhere.load(std::sync::atomic::Ordering::Relaxed) {
+        if elsewhere {
             job = job.with_deep_shadows(DEEP_SHADOWS);
         }
         Ok(job)
     }
 
-    /// The sky of photo `id` as a segmentation grid over the upright image (what LightCraft's
-    /// prompt masks sample), found on its thumbnail ([`lapsewerk_core::skymask`]).
+    /// The sky of `frame` as a segmentation grid over the upright image (what LightCraft's prompt masks sample),
+    /// evened over time ([`Self::sky_matte`]).
     fn sky_seg(
         &mut self,
-        id: PhotoId,
+        frame: usize,
         settings: &DevelopSettings,
     ) -> Option<lightcraft_engine::develop::SegMask> {
-        /// Grid side: 512 × 512 over the frame (about 8 px a cell in 4K), bilinear in between: the
-        /// matte's edge follows the ridge at the thumbnail's resolution.
-        const SIDE: usize = 512;
-        let src = self
-            .session
-            .source_now(id, lightcraft_engine::SourceLevel::Thumb)
-            .ok()?;
-        let o = src.oriented(settings.orientation);
-        let flat: Vec<f32> = o.data.iter().flatten().copied().collect();
-        let m = lapsewerk_core::skymask::find_sky(&flat, o.width, o.height, SIDE, SIDE)?;
+        let m = self.sky_matte(frame, settings.orientation)?;
         // 0..255 as logits: sigmoid(logit) gives the matte back (0 and 255 as ±8, clearly out).
         let logits: Vec<f32> = m
             .data
@@ -1702,7 +1777,222 @@ impl Sequence {
                 (p / (1.0 - p)).ln().clamp(-8.0, 8.0)
             })
             .collect();
-        Some(lightcraft_engine::develop::SegMask::from_logits(SIDE, &logits))
+        Some(lightcraft_engine::develop::SegMask::from_logits(
+            SkyCache::SIDE,
+            &logits,
+        ))
+    }
+
+    /// The sky of `frame` as a sky mask uses it: found on thumbnails ([`lapsewerk_core::skymask`]), and with a still
+    /// camera the mean of what is found in every [`SKY_STEP`]th frame within [`HS_RANGE_FRAMES`], the nearer the more.
+    /// Found in each frame alone, a dark bank of cloud over the horizon was sky in one frame and land in the next: a
+    /// mask's edit switched on and off there, a jump of up to 1.2 ΔE in the whole picture's colour. Where the camera
+    /// moves, every frame has its own sky; towards a movement the frames that count get fewer and the frame's own sky
+    /// counts more ([`Self::sky_calm`]), so nothing switches where a camera starts or stops.
+    fn sky_matte(
+        &mut self,
+        frame: usize,
+        turned: lightcraft_geom::Orientation,
+    ) -> Option<Arc<lapsewerk_core::skymask::SkyMatte>> {
+        use lapsewerk_core::skymask::{Place, mean_matte};
+        let frame = frame.min(self.photos.len().saturating_sub(1));
+        let SkyShare {
+            steady, calm, share, ..
+        } = self.sky_share(frame, turned);
+        let mean = if share > 0.0 {
+            let here = steady.iter().copied().min_by_key(|s| s.abs_diff(frame));
+            let parts: Vec<(f32, Arc<FoundSky>)> = steady
+                .iter()
+                .filter_map(|&s| {
+                    let w = calm + 1.0 - s.abs_diff(frame) as f32;
+                    let counts =
+                        w > 0.0 && here.is_some_and(|h| s == h || self.skies.place(h, s) == Place::Same);
+                    Some((w, self.skies.get(s).filter(|_| counts)?))
+                })
+                .collect();
+            let parts: Vec<_> = parts.iter().map(|(w, f)| (*w, f.matte.as_ref())).collect();
+            mean_matte(&parts)
+        } else {
+            None
+        };
+        if share >= 1.0 && mean.is_some() {
+            return mean.map(Arc::new);
+        }
+        self.load_skies(&[frame], turned);
+        let own = self.skies.get(frame).map(|f| f.matte.clone());
+        match (mean, own) {
+            (Some(m), Some(o)) => mean_matte(&[(share, &m), (1.0 - share, &o)]).map(Arc::new),
+            (Some(m), None) => Some(Arc::new(m)),
+            (None, own) => own,
+        }
+    }
+
+    /// How the sky of `frame` is made up ([`Self::sky_matte`]): the samples that count, how calm the camera is there,
+    /// and the share of their mean (the rest is the frame's own sky).
+    fn sky_share(&mut self, frame: usize, turned: lightcraft_geom::Orientation) -> SkyShare {
+        let samples = sky_samples(frame, self.photos.len());
+        self.load_skies(&samples, turned);
+        let odd: Vec<usize> = samples
+            .windows(3)
+            .filter_map(|w| match *w {
+                [a, b, c] if !self.skies.still(a, b) && !self.skies.still(b, c) && self.skies.still(a, c) => {
+                    Some(b)
+                }
+                _ => None,
+            })
+            .collect();
+        let steady: Vec<usize> = samples.iter().copied().filter(|s| !odd.contains(s)).collect();
+        // How calm the camera is at `frame`, between the samples on both sides of it.
+        let calm = if odd.contains(&frame) {
+            0.0
+        } else {
+            let before = steady
+                .iter()
+                .rev()
+                .find(|s| **s <= frame && frame - **s < SKY_STEP)
+                .copied();
+            let after = steady
+                .iter()
+                .find(|s| **s >= frame && **s - frame < SKY_STEP)
+                .copied();
+            match (before, after) {
+                (Some(b), Some(a)) if a > b => {
+                    let t = (frame - b) as f32 / (a - b) as f32;
+                    let (x, y) = (self.sky_calm(b, &steady), self.sky_calm(a, &steady));
+                    x as f32 * (1.0 - t) + y as f32 * t
+                }
+                (Some(s), _) | (_, Some(s)) => self.sky_calm(s, &steady) as f32,
+                _ => 0.0,
+            }
+        };
+        // Up to one step from a movement the frame's own sky, from three steps on the mean alone.
+        let step = SKY_STEP as f32;
+        let share = ((calm - step) / (2.0 * step)).clamp(0.0, 1.0);
+        SkyShare {
+            odd: odd.contains(&frame),
+            steady,
+            calm,
+            share,
+        }
+    }
+
+    /// Where the camera moves in a series developed with a sky mask (`None` without one): there every frame has the sky
+    /// found in it alone, elsewhere the mean over about two seconds ([`Self::sky_matte`]). A frame that only looks
+    /// different (lightning, a hand before the lens) is no movement. Looked for once.
+    pub fn sky_camera(&mut self, plan: &DevelopPlan) -> Option<SkyCamera> {
+        let turned = plan
+            .bases
+            .iter()
+            .map(|(_, d)| d)
+            .find(|d| has_sky_mask(d))?
+            .orientation;
+        self.skies.turn(turned);
+        if let Some(known) = &self.skies.camera {
+            return Some(known.clone());
+        }
+        let last = self.photos.len().saturating_sub(1);
+        let mut camera = SkyCamera::default();
+        let mut open: Option<(usize, usize)> = None;
+        for f in (0..=last).filter(|f| f % SKY_STEP == 0 || *f == last) {
+            let s = self.sky_share(f, turned);
+            if s.odd {
+                continue;
+            }
+            if s.share <= 0.0 {
+                open = Some(open.map_or((f, f), |(from, _)| (from, f)));
+            } else {
+                camera.moving.extend(open.take());
+                camera.still = true;
+            }
+        }
+        camera.moving.extend(open);
+        self.skies.camera = Some(camera.clone());
+        Some(camera)
+    }
+
+    /// How many frames the camera stands still around the sample `at` of `samples`, at most half of [`HS_RANGE_FRAMES`];
+    /// 0 where it moves. From one sample to the next it changes by no more than the frames between them, also where
+    /// a movement is seen in one sample and not in the next. The ends of a series are no movement.
+    fn sky_calm(&mut self, at: usize, samples: &[usize]) -> usize {
+        let half = HS_RANGE_FRAMES / 2;
+        let mut calm = half;
+        for &s in samples.iter().filter(|s| s.abs_diff(at) < half) {
+            let reach = half - s.abs_diff(at);
+            let after: Vec<usize> = samples
+                .iter()
+                .copied()
+                .filter(|&o| o > s && o - s <= reach)
+                .collect();
+            let before: Vec<usize> = samples
+                .iter()
+                .rev()
+                .copied()
+                .filter(|&o| o < s && s - o <= reach)
+                .collect();
+            for side in [after, before] {
+                let mut from = s;
+                for o in side {
+                    if !self.skies.still(from, o)
+                        || self.skies.place(s, o) == lapsewerk_core::skymask::Place::Moved
+                    {
+                        calm = calm.min(s.abs_diff(at) + s.abs_diff(from));
+                        break;
+                    }
+                    from = o;
+                }
+            }
+        }
+        calm
+    }
+
+    /// Finds the sky in `frames` on their thumbnails, those not in memory in parallel.
+    fn load_skies(&mut self, frames: &[usize], turned: lightcraft_geom::Orientation) {
+        self.skies.turn(turned);
+        let missing: Vec<_> = frames
+            .iter()
+            .filter(|f| !self.skies.asked(**f))
+            .filter_map(|&f| {
+                let photo = self.session.catalog.photo(*self.photos.get(f)?)?;
+                let source = self
+                    .session
+                    .media
+                    .source_ref(photo, lightcraft_engine::SourceLevel::Thumb);
+                Some((f, source))
+            })
+            .collect();
+        let find = |source: &lightcraft_engine::media::SourceRef| -> Option<Arc<FoundSky>> {
+            let image = source.load().ok()?;
+            let o = image.oriented(turned);
+            let flat: Vec<f32> = o.data.iter().flatten().copied().collect();
+            Some(Arc::new(FoundSky {
+                matte: Arc::new(lapsewerk_core::skymask::find_sky(
+                    &flat,
+                    o.width,
+                    o.height,
+                    SkyCache::SIDE,
+                    SkyCache::SIDE,
+                )?),
+                light: lapsewerk_core::skymask::LightGrid::of(&flat, o.width, o.height)?,
+            }))
+        };
+        let jobs = std::thread::available_parallelism()
+            .map_or(2, std::num::NonZero::get)
+            .clamp(1, 8);
+        for batch in missing.chunks(jobs) {
+            let found: Vec<_> = std::thread::scope(|scope| {
+                let running: Vec<_> = batch
+                    .iter()
+                    .map(|(f, source)| (*f, scope.spawn(|| find(source))))
+                    .collect();
+                running
+                    .into_iter()
+                    .map(|(f, t)| (f, t.join().ok().flatten()))
+                    .collect()
+            });
+            for (f, sky) in found {
+                self.skies.keep(f, sky);
+            }
+        }
     }
 
     /// Long edge of the source to load for an output fitting `out_long` pixels: what the output shows
@@ -1725,7 +2015,144 @@ impl Sequence {
     }
 }
 
-/// Whether `settings` has a mask with a sky part.
+/// Every how many frames the sky is looked for with a still camera ([`Sequence::sky_matte`]): enough for a mean over
+/// [`HS_RANGE_FRAMES`], and a quarter of the thumbnails to read.
+const SKY_STEP: usize = 4;
+
+/// The frames whose sky counts for `frame` of `n` ([`Sequence::sky_matte`]), in order: every [`SKY_STEP`]th and the last,
+/// within half of [`HS_RANGE_FRAMES`] of the samples on both sides of it.
+fn sky_samples(frame: usize, n: usize) -> Vec<usize> {
+    let last = n.saturating_sub(1);
+    let frame = frame.min(last);
+    let half = HS_RANGE_FRAMES / 2;
+    let before = frame - frame % SKY_STEP;
+    let after = frame.next_multiple_of(SKY_STEP).min(last);
+    (before.saturating_sub(half)..=(after + half).min(last))
+        .filter(|s| s % SKY_STEP == 0 || *s == last)
+        .collect()
+}
+
+/// How the sky of one frame is made up ([`Sequence::sky_share`]).
+struct SkyShare {
+    /// The samples that count.
+    steady: Vec<usize>,
+    /// Frames the camera stands still around it.
+    calm: f32,
+    /// The share of the samples' mean, 0..1; the rest is the frame's own sky.
+    share: f32,
+    /// A sample that looks different from those on both sides of it, which look alike.
+    odd: bool,
+}
+
+/// What a sidecar was found to be when last looked at ([`Sequence::sidecar_readable`]).
+#[derive(Clone, Copy)]
+struct SidecarLook {
+    /// The file's time and size then: another one is looked at again.
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    readable: bool,
+}
+
+/// How the camera stands in a series with a sky mask ([`Sequence::sky_camera`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkyCamera {
+    /// The parts in which it moves (first and last frame, from 0): each frame's own sky there.
+    pub moving: Vec<(usize, usize)>,
+    /// Whether it stands still in any part: the sky averaged over about two seconds there.
+    pub still: bool,
+}
+
+/// The sky found in one frame, and the light it was found by (to tell whether the camera moved).
+struct FoundSky {
+    matte: Arc<lapsewerk_core::skymask::SkyMatte>,
+    light: lapsewerk_core::skymask::LightGrid,
+}
+
+/// The skies found last, by frame, for pictures turned one way.
+#[derive(Default)]
+struct SkyCache {
+    turned: lightcraft_geom::Orientation,
+    /// By frame: when it was put here, and what was found (`None`: nothing, not to be tried again).
+    found: BTreeMap<usize, (u64, Option<Arc<FoundSky>>)>,
+    count: u64,
+    /// Compared pairs of frames (the earlier first): whether the camera stood still between them.
+    still: BTreeMap<(usize, usize), bool>,
+    /// Compared pairs of frames (the earlier first): where the scene of one is in the other.
+    place: BTreeMap<(usize, usize), lapsewerk_core::skymask::Place>,
+    /// Where the camera moves ([`Sequence::sky_camera`]), once looked for.
+    camera: Option<SkyCamera>,
+}
+
+impl SkyCache {
+    /// Grid side of a matte: 512 × 512 over the frame (about 8 px a cell in 4K), bilinear in between: the
+    /// matte's edge follows the ridge at the thumbnail's resolution.
+    const SIDE: usize = 512;
+    /// Frames kept (about 0.4 MB each).
+    const MOST: usize = 128;
+    /// Compared pairs kept.
+    const MOST_PAIRS: usize = 8192;
+
+    /// Whether the camera stood still between two frames near each other; `false` without a sky in one of them.
+    fn still(&mut self, a: usize, b: usize) -> bool {
+        let pair = (a.min(b), a.max(b));
+        if let Some(known) = self.still.get(&pair) {
+            return *known;
+        }
+        let still =
+            matches!((self.get(pair.0), self.get(pair.1)), (Some(x), Some(y)) if x.light.still(&y.light));
+        if self.still.len() >= Self::MOST_PAIRS {
+            self.still.clear();
+        }
+        self.still.insert(pair, still);
+        still
+    }
+
+    /// Where the scene of one frame is in the other; unsure without a sky in one of them.
+    fn place(&mut self, a: usize, b: usize) -> lapsewerk_core::skymask::Place {
+        let pair = (a.min(b), a.max(b));
+        if let Some(known) = self.place.get(&pair) {
+            return *known;
+        }
+        let place = match (self.get(pair.0), self.get(pair.1)) {
+            (Some(x), Some(y)) => x.light.place(&y.light),
+            _ => lapsewerk_core::skymask::Place::Unsure,
+        };
+        if self.place.len() >= Self::MOST_PAIRS {
+            self.place.clear();
+        }
+        self.place.insert(pair, place);
+        place
+    }
+
+    /// Skies of pictures turned another way are no use.
+    fn turn(&mut self, turned: lightcraft_geom::Orientation) {
+        if self.turned != turned {
+            *self = Self {
+                turned,
+                ..Self::default()
+            };
+        }
+    }
+
+    fn asked(&self, frame: usize) -> bool {
+        self.found.contains_key(&frame)
+    }
+
+    fn get(&self, frame: usize) -> Option<Arc<FoundSky>> {
+        self.found.get(&frame).and_then(|(_, f)| f.clone())
+    }
+
+    fn keep(&mut self, frame: usize, sky: Option<Arc<FoundSky>>) {
+        self.count += 1;
+        self.found.insert(frame, (self.count, sky));
+        if self.found.len() > Self::MOST
+            && let Some(oldest) = self.found.iter().min_by_key(|(_, (t, _))| *t).map(|(f, _)| *f)
+        {
+            self.found.remove(&oldest);
+        }
+    }
+}
+
 /// Every keyframe on one rendering process, the newest any of them names: keyframes on different
 /// processes (one saved with LightCraft's full settings, one read from `crs:` values) would
 /// otherwise switch how the frames are developed at a keyframe, a visible jump.
@@ -1737,6 +2164,7 @@ fn one_process(settings: &mut [DevelopSettings]) {
     }
 }
 
+/// Whether `settings` has a mask with a sky part.
 fn has_sky_mask(settings: &DevelopSettings) -> bool {
     settings.masks.iter().any(|m| {
         m.components
@@ -2869,7 +3297,19 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 /// stops. Every global change tried (all Light and Presence sliders at 0, Shadows +100, the parametric or the
 /// point curve) lifted the second series' middle shadows past its reference as much as it closed the forest's
 /// gap; a lift of the deepest neighbourhoods alone closes most of it and leaves the second series as it was.
-pub const DEEP_SHADOWS: f32 = 2.0;
+///
+/// 2.0 at first, chosen on the forest series alone. Against single frames of five more series with positive
+/// Shadows that was too much for two night scenes (ΔE 11.5 and 11.1; without any 9.9 and 8.8), while the
+/// forest needs some: 1.6 takes part of that excess away; at 1.2 the forest's series came out 0.4 ΔE further off
+/// by day than at 2.0.
+pub const DEEP_SHADOWS: f32 = 1.6;
+
+/// How much of a negative Shadows from another raw editor's keyframes is rendered. LightCraft darkens every
+/// neighbourhood from 4.8 stops below middle grey down by the full amount; against that editor's renders of
+/// two night series (Shadows −21 to −41) their darkest tones came out 1 stop too dark, and within 0.3 stops
+/// of them with Shadows at 0. Half of it brings the first from ΔE 4.6 to 3.8 and leaves the second's as it was
+/// (its middle tones do need some). Masks keep theirs.
+pub const NEGATIVE_SHADOWS: f64 = 0.5;
 
 /// Whether a sidecar's develop settings are another raw editor's (crs values and no LightCraft settings,
 /// which win when both are there).
@@ -2900,19 +3340,35 @@ fn camera_only(text: &str) -> bool {
         if name != "WhiteBalance" {
             return false;
         }
-        // As an attribute (crs:WhiteBalance="As Shot") or an element (<crs:WhiteBalance>As Shot<).
-        let after = rest.get(name.len()..).unwrap_or("").trim_start();
-        let value = if let Some(v) = after.strip_prefix('=') {
-            let v = v.trim_start();
-            v.chars()
-                .next()
-                .filter(|q| *q == '"' || *q == '\'')
-                .and_then(|q| v.get(1..)?.split(q).next())
-        } else {
-            after.strip_prefix('>').and_then(|v| v.split('<').next())
-        };
-        matches!(value.map(str::trim), Some("As Shot" | "Auto"))
+        matches!(
+            crs_value(rest.get(name.len()..).unwrap_or("")),
+            Some("As Shot" | "Auto")
+        )
     })
+}
+
+/// The value after a crs name: as an attribute (crs:WhiteBalance="As Shot") or an element
+/// (<crs:WhiteBalance>As Shot<).
+fn crs_value(after: &str) -> Option<&str> {
+    let after = after.trim_start();
+    let value = if let Some(v) = after.strip_prefix('=') {
+        let v = v.trim_start();
+        v.chars()
+            .next()
+            .filter(|q| *q == '"' || *q == '\'')
+            .and_then(|q| v.get(1..)?.split(q).next())
+    } else {
+        after.strip_prefix('>').and_then(|v| v.split('<').next())
+    };
+    value.map(str::trim)
+}
+
+/// Whether another raw editor's white balance in an XMP text is "Auto" (that editor's own choice on
+/// each photo), with or without the Kelvin it came to.
+fn crs_auto_white_balance(text: &str) -> bool {
+    const NAME: &str = "crs:WhiteBalance";
+    text.match_indices(NAME)
+        .any(|(at, _)| text.get(at + NAME.len()..).and_then(crs_value) == Some("Auto"))
 }
 
 /// Whether an XMP text holds crs develop values (as other raw editors write them) (`crs:Exposure2012="…"` as an
@@ -3389,15 +3845,17 @@ mod tests {
 
     #[test]
     fn shadows_reach_deeper_only_for_another_editors_keyframes() {
-        let deep = |name: &str, crs: bool| {
+        let job = |name: &str, crs: bool, shadows: &str| {
             let paths = frames(name, 2);
             if crs {
                 std::fs::write(
                     paths[0].with_extension("xmp"),
-                    "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+                    format!(
+                        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
                      <rdf:Description xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\" \
-                     crs:ProcessVersion=\"15.4\" crs:Exposure2012=\"+0.50\" crs:Shadows2012=\"+70\"/>\
-                     </rdf:RDF></x:xmpmeta>",
+                     crs:ProcessVersion=\"15.4\" crs:Exposure2012=\"+0.50\" crs:Shadows2012=\"{shadows}\"/>\
+                     </rdf:RDF></x:xmpmeta>"
+                    ),
                 )
                 .unwrap();
             }
@@ -3407,10 +3865,15 @@ mod tests {
                 .render_job(1, plan.settings(1, 0.0), 64, 64, Output::Preview8)
                 .unwrap();
             let _ = std::fs::remove_dir_all(paths[0].parent().unwrap());
-            job.request.deep_shadows
+            (job.request.deep_shadows, job.settings.light.shadows)
         };
-        assert!(deep("deep-crs", true) > 0.0);
-        assert_eq!(deep("deep-own", false), 0.0);
+        let (deep, lifted) = job("deep-crs", true, "+70");
+        assert!(deep > 0.0);
+        assert!((lifted - 70.0).abs() < 1e-9);
+        assert_eq!(job("deep-own", false, "").0, 0.0);
+        // Negative Shadows from there darken less than LightCraft's own would, but still darken.
+        let (_, lowered) = job("deep-negative", true, "-40");
+        assert!(lowered > -40.0 && lowered < 0.0, "{lowered}");
     }
 
     #[test]
@@ -3471,7 +3934,9 @@ mod tests {
 
         // Opened anew, the written frames are keyframes with the settings they were given.
         let reopened = Sequence::open(&paths).unwrap();
-        assert_eq!(reopened.keyframe_frames(), vec![0, 1, 3]);
+        // (the foreign one says nothing about developing: no keyframe, but left alone all the same)
+        assert_eq!(reopened.sidecar_frames(), vec![0, 1, 3]);
+        assert_eq!(reopened.keyframe_frames(), vec![0, 3]);
         let new_plan = reopened.plan(Interpolation::Smooth).unwrap();
         let (a, b) = (plan.settings(3, 0.0), new_plan.settings(3, 0.0));
         assert!((a.light.exposure - b.light.exposure).abs() < 1e-9);
@@ -3669,6 +4134,194 @@ mod tests {
             "ground {ground} → {ground_masked}"
         );
         assert!(sky_masked < sky * 0.85, "sky {sky} → {sky_masked}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A still camera: one frame in which the sky is found elsewhere (the land hidden in cloud) does not switch the sky
+    /// mask for that frame alone.
+    #[test]
+    fn one_odd_frame_does_not_switch_the_sky_mask() {
+        let dir = std::env::temp_dir().join(format!("lapsewerk-develop-steady-sky-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let odd = 8;
+        let paths: Vec<PathBuf> = (0..17)
+            .map(|i| {
+                let p = dir.join(format!("s{i:02}.jpg"));
+                landscape(&p, if i == odd { 0.7 } else { 0.4 });
+                // Files with the same content are refused: a byte of its own after each picture.
+                let mut jpeg = std::fs::read(&p).unwrap();
+                jpeg.push(i as u8);
+                std::fs::write(&p, jpeg).unwrap();
+                p
+            })
+            .collect();
+        let mut seq = Sequence::open(&paths).unwrap();
+        let upright = lightcraft_geom::Orientation::Normal;
+        let mut coverage = |frame: usize| seq.sky_matte(frame, upright).unwrap().coverage();
+        let (before, at, after) = (coverage(odd - 1), coverage(odd), coverage(odd + 1));
+        assert!((before - after).abs() < 0.01, "{before} {after}");
+        assert!((before - 0.4).abs() < 0.1, "{before}");
+        // The odd frame itself shows other land: it keeps its own sky, its neighbours are left alone.
+        assert!(at > before + 0.1, "{before} {at}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `n` pictures of a wide view, each from the place `at(i)` (pixels from its left end): hills and fields, and over them
+    /// a bank of cloud that is as dark as the land in every eighth frame.
+    fn panorama(name: &str, n: usize, at: impl Fn(usize) -> usize) -> Vec<PathBuf> {
+        use lightcraft_codecs::*;
+        let dir = std::env::temp_dir().join(format!("lapsewerk-develop-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (w, h) = (192usize, 128usize);
+        (0..n)
+            .map(|i| {
+                let p = dir.join(format!("s{i:03}.jpg"));
+                let sky = [170, 180, 200];
+                let bank = if i % 8 == 4 { [42, 44, 46] } else { sky };
+                let px: Vec<u8> = (0..w * h)
+                    .flat_map(|k| {
+                        let (x, y) = (k % w + at(i), k / w);
+                        let hills = 76.0 + 7.0 * (x as f64 / 23.0).sin() + 5.0 * (x as f64 / 9.7).sin();
+                        // Fields: patches of their own brightness, nowhere the same row of them.
+                        let patch = (x / 11 * 7919 + y / 9 * 104_729) % 97 % 5;
+                        match y {
+                            0..50 => sky,
+                            _ if (y as f64) < hills => bank,
+                            _ => [20, 24, 18].map(|c| c + 9 * patch as u8),
+                        }
+                    })
+                    .collect();
+                let img = EncodeImage::new(w as u32, h as u32, 3, Samples::U8(&px));
+                let mut jpeg =
+                    encode_jpeg(&img, 95, ChromaSubsampling::S444, &EncodeMeta::default()).unwrap();
+                // Files with the same content are refused: a byte of its own after each picture.
+                jpeg.push(i as u8);
+                std::fs::write(&p, jpeg).unwrap();
+                p
+            })
+            .collect()
+    }
+
+    /// Where the camera pans, slowly or fast, every frame has its own sky: none has the mean of others and the next its own.
+    #[test]
+    fn a_pan_gives_every_frame_its_own_sky() {
+        let upright = lightcraft_geom::Orientation::Normal;
+        for step in [2usize, 5, 9] {
+            let paths = panorama(&format!("pan{step}"), 41, |i| i * step);
+            let mut seq = Sequence::open(&paths).unwrap();
+            for f in 0..paths.len() {
+                let used = seq.sky_matte(f, upright).unwrap();
+                seq.load_skies(&[f], upright);
+                assert_eq!(
+                    *used,
+                    *seq.skies.get(f).unwrap().matte,
+                    "{step} px a frame, frame {f}"
+                );
+            }
+            let _ = std::fs::remove_dir_all(paths[0].parent().unwrap());
+        }
+    }
+
+    /// Still, a pan, still again: the mean over the frames while the camera stands, each frame's own sky while it pans, and
+    /// from one to the other step by step. The same whichever frame is asked for first (the preview asks for one,
+    /// an export for all).
+    #[test]
+    fn a_camera_that_starts_and_stops_does_not_switch_the_sky_mask() {
+        let upright = lightcraft_geom::Orientation::Normal;
+        let n = 121;
+        let paths = panorama("still-pan-still", n, |i| i.clamp(50, 70) * 6 - 300);
+        let mut seq = Sequence::open(&paths).unwrap();
+        // How far the sky used is from the frame's own (shares of the frame), in the frames with a bright bank.
+        let off: Vec<(usize, f64)> = (0..n)
+            .filter(|f| f % 8 != 4)
+            .map(|f| {
+                let used = seq.sky_matte(f, upright).unwrap();
+                seq.load_skies(&[f], upright);
+                (f, seq.skies.get(f).unwrap().matte.coverage() - used.coverage())
+            })
+            .collect();
+        let at = |frame: usize| off.iter().find(|(f, _)| *f == frame).unwrap().1;
+        assert!(at(17) > 0.05 && at(105) > 0.05, "evened while it stands: {off:?}");
+        assert!(
+            (51..70).filter(|f| f % 8 != 4).all(|f| at(f).abs() < 1e-9),
+            "its own while it pans: {off:?}"
+        );
+        let most = off
+            .windows(2)
+            .map(|p| (p[0].1 - p[1].1).abs())
+            .fold(0.0, f64::max);
+        assert!(most < at(17) * 0.35, "no step at either end: {most} {off:?}");
+        // Said so: moving about there, still before and after; nothing to say without a sky mask.
+        assert_eq!(seq.sky_camera(&seq.plan(Interpolation::Smooth).unwrap()), None);
+        let mut d = seq.settings(0).unwrap();
+        d.masks.push(masks::new_mask(masks::Kind::Sky, "sky"));
+        seq.save_keyframe(0, d).unwrap();
+        let plan = seq.plan(Interpolation::Smooth).unwrap();
+        let camera = seq.sky_camera(&plan).unwrap();
+        assert!(camera.still && camera.moving.len() == 1, "{camera:?}");
+        let (from, to) = camera.moving[0];
+        assert!((44..=52).contains(&from) && (68..=76).contains(&to), "{camera:?}");
+        let mut other = Sequence::open(&paths).unwrap();
+        for f in [75, 40, 60, 47, 0, 120] {
+            assert_eq!(
+                other.sky_matte(f, upright),
+                seq.sky_matte(f, upright),
+                "frame {f}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(paths[0].parent().unwrap());
+    }
+
+    /// A still camera, and a bank of cloud over the horizon that is nearly as bright as the sky in some frames and nearly as
+    /// dark as the land in others: found in one frame alone the sky ends above the bank or below it, evened
+    /// over the frames it changes little from one to the next.
+    #[test]
+    fn a_cloud_bank_does_not_flicker_in_and_out_of_the_sky() {
+        use lightcraft_codecs::*;
+        let dir = std::env::temp_dir().join(format!("lapsewerk-develop-cloud-bank-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (w, h) = (192usize, 128usize);
+        let dark = |i: usize| i % 8 == 4;
+        let paths: Vec<PathBuf> = (0..33)
+            .map(|i| {
+                let p = dir.join(format!("s{i:02}.jpg"));
+                let sky = [170, 180, 200];
+                let bank = if dark(i) { [42, 44, 46] } else { sky };
+                let px: Vec<u8> = (0..w * h)
+                    .flat_map(|k| match k / w * 100 / h {
+                        0..40 => sky,
+                        40..60 => bank,
+                        // Fields: edges that stay.
+                        _ if (k % w / 12 + k / w / 12) % 2 == 0 => [24, 26, 20],
+                        _ => [38, 40, 34],
+                    })
+                    .collect();
+                let img = EncodeImage::new(w as u32, h as u32, 3, Samples::U8(&px));
+                let mut jpeg =
+                    encode_jpeg(&img, 95, ChromaSubsampling::S444, &EncodeMeta::default()).unwrap();
+                // Files with the same content are refused: a byte of its own after each picture.
+                jpeg.push(i as u8);
+                std::fs::write(&p, jpeg).unwrap();
+                p
+            })
+            .collect();
+        let upright = lightcraft_geom::Orientation::Normal;
+        let mut seq = Sequence::open(&paths).unwrap();
+        // Each frame alone.
+        let mut alone = |frame: usize| {
+            seq.load_skies(&[frame], upright);
+            seq.skies.get(frame).unwrap().matte.coverage()
+        };
+        let (bright, black) = (alone(8), alone(12));
+        assert!(bright > black + 0.1, "the bank flips: {bright} {black}");
+        let found: Vec<f64> = (8..25)
+            .map(|f| seq.sky_matte(f, upright).unwrap().coverage())
+            .collect();
+        let most = found.windows(2).map(|p| (p[0] - p[1]).abs()).fold(0.0, f64::max);
+        assert!(most < 0.03, "{found:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3953,8 +4606,128 @@ mod tests {
         }
         std::fs::write(paths[2].with_extension("xmp"), b"<x:xmpmeta broken").unwrap();
         let seq = Sequence::open(&paths).unwrap();
-        assert_eq!(seq.keyframe_frames(), [0, 2]);
+        assert_eq!(seq.keyframe_frames(), [0]);
+        assert_eq!(seq.sidecar_frames(), [0, 2]);
         assert_eq!(seq.unreadable_sidecars(), [2]);
+        // Mended (or damaged) while the sequence is open: seen.
+        std::fs::copy(paths[0].with_extension("xmp"), paths[2].with_extension("xmp")).unwrap();
+        assert_eq!(seq.keyframe_frames(), [0, 2]);
+        assert!(seq.unreadable_sidecars().is_empty());
+        let _ = std::fs::remove_dir_all(paths[0].parent().unwrap());
+    }
+
+    /// A damaged sidecar between two keyframes: the frame gets what its neighbours give it, not the
+    /// defaults, and the file is left as it is.
+    #[test]
+    fn a_damaged_sidecar_is_blended_over() {
+        let paths = frames("damaged-between", 5);
+        {
+            let mut seq = Sequence::open(&paths).unwrap();
+            for f in [0, 4] {
+                let mut d = seq.settings(f).unwrap();
+                d.light.exposure = 2.0;
+                seq.save_keyframe(f, d).unwrap();
+            }
+        }
+        let broken = b"<x:xmpmeta broken";
+        std::fs::write(paths[2].with_extension("xmp"), broken).unwrap();
+        let mut seq = Sequence::open(&paths).unwrap();
+        let plan = seq.plan(Interpolation::Smooth).unwrap();
+        assert_eq!(plan.keyframes, [0, 4]);
+        let ev = plan.settings(2, 0.0).light.exposure;
+        assert!((ev - 2.0).abs() < 1e-6, "{ev}");
+        // Made keyframes again (suggested there): the damaged file stays.
+        seq.write_keyframes(&plan, &[2]).unwrap();
+        assert_eq!(std::fs::read(paths[2].with_extension("xmp")).unwrap(), broken);
+        let _ = std::fs::remove_dir_all(paths[0].parent().unwrap());
+    }
+
+    fn crs_sidecar(photo: &Path, values: &str) {
+        let text = format!(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\" {values}/></rdf:RDF></x:xmpmeta>"
+        );
+        std::fs::write(photo.with_extension("xmp"), text).unwrap();
+    }
+
+    /// Another raw editor's "Auto" with the Kelvin it came to: that editor's choice on each photo, so
+    /// where it springs it is smoothed, and where every photo has the same it stays exactly that. Set by
+    /// hand ("Custom") it stays as set, springing or not.
+    #[test]
+    fn an_auto_white_balance_with_its_kelvin_is_smoothed_where_it_springs() {
+        use lightcraft_engine::catalog::Op;
+        let paths = frames("wb-auto-kelvin", 40);
+        let run = |mode: &str, kelvin: &dyn Fn(usize) -> f64| {
+            for (i, p) in paths.iter().enumerate() {
+                crs_sidecar(
+                    p,
+                    &format!(
+                        "crs:WhiteBalance=\"{mode}\" crs:Temperature=\"{}\" crs:Tint=\"+9\" crs:Exposure2012=\"+0.5\"",
+                        kelvin(i)
+                    ),
+                );
+            }
+            let mut seq = Sequence::open(&paths).unwrap();
+            // As a raw reads such a sidecar (these pictures are rendered ones): a Kelvin of its own.
+            for i in 0..paths.len() {
+                let id = seq.photo(i).unwrap();
+                let mut d = (*seq.session.develop_of(id).unwrap()).clone();
+                d.wb.mode = WbMode::Custom;
+                d.wb.temp = kelvin(i);
+                d.wb.tint = 9.0;
+                let op = Op::SetDevelop {
+                    id,
+                    settings: Arc::new(d),
+                    label: "test".into(),
+                    edited: None,
+                };
+                seq.session.catalog.apply(op).unwrap();
+            }
+            let plan = seq.plan(Interpolation::Smooth).unwrap();
+            let temps: Vec<f64> = (0..paths.len()).map(|i| plan.settings(i, 0.0).wb.temp).collect();
+            (plan.wb_smoothed().is_some(), temps)
+        };
+        let springs = |i: usize| if i.is_multiple_of(2) { 4640.0 } else { 5360.0 };
+        let widest = |t: &[f64]| t.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max);
+        let (smoothed, temps) = run("Auto", &springs);
+        assert!(smoothed && widest(&temps) < 50.0, "{temps:?}");
+        let (smoothed, temps) = run("Auto", &|_| 4700.0);
+        assert!(
+            !smoothed && temps.iter().all(|t| (t - 4700.0).abs() < 1e-9),
+            "{temps:?}"
+        );
+        let (smoothed, temps) = run("Custom", &springs);
+        assert!(!smoothed && widest(&temps) > 700.0, "{temps:?}");
+        let _ = std::fs::remove_dir_all(paths[0].parent().unwrap());
+    }
+
+    #[test]
+    fn an_impossible_white_balance_is_told() {
+        let paths = frames("wb-impossible", 4);
+        for (p, t) in paths.iter().zip(["0", "NaN", "5200"]) {
+            crs_sidecar(
+                p,
+                &format!(
+                    "crs:WhiteBalance=\"Custom\" crs:Temperature=\"{t}\" crs:Tint=\"+9\" crs:Exposure2012=\"+0.5\""
+                ),
+            );
+        }
+        let seq = Sequence::open(&paths).unwrap();
+        assert_eq!(seq.keyframe_frames(), [0, 1, 2], "the rest of the edit counts");
+        let bad = seq.unusable_white_balance();
+        assert_eq!(
+            bad,
+            [
+                (0, vec!["Temperature 0".to_owned()]),
+                (1, vec!["Temperature NaN".to_owned()])
+            ]
+        );
+        for f in 0..2 {
+            let d = seq.settings(f).unwrap();
+            assert!((d.light.exposure - 0.5).abs() < 1e-6);
+            // The camera's own white, as on the frame without a sidecar.
+            let camera = seq.settings(3).unwrap().wb.temp;
+            assert!((d.wb.temp - camera).abs() < 1.0, "{}", d.wb.temp);
+        }
         let _ = std::fs::remove_dir_all(paths[0].parent().unwrap());
     }
 

@@ -19,6 +19,196 @@ pub struct SkyMatte {
     pub data: Vec<u8>,
 }
 
+/// A frame's brightness on the grid the sky is found on (box-averaged luminance, stops), row by row:
+/// what tells whether two frames show the land in the same place ([`LightGrid::still`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LightGrid {
+    pub width: usize,
+    pub height: usize,
+    pub stops: Vec<f32>,
+}
+
+impl LightGrid {
+    /// The grid of a linear-light RGB image (as [`find_sky`] takes it); `None` when it is too small or its
+    /// size does not match.
+    #[must_use]
+    pub fn of(rgb: &[f32], width: usize, height: usize) -> Option<Self> {
+        if width < 8 || height < 8 || width.checked_mul(height)?.checked_mul(3)? != rgb.len() {
+            return None;
+        }
+        let gw = GRID.min(width);
+        let gh = ((height as f64 * gw as f64 / width as f64).round() as usize).clamp(8, 4 * GRID);
+        let mut sum = vec![0.0f64; gw * gh];
+        let mut count = vec![0u32; gw * gh];
+        for (i, px) in rgb.as_chunks::<3>().0.iter().enumerate() {
+            let (x, y) = (i % width, i / width);
+            let (gx, gy) = (x * gw / width, y * gh / height);
+            let l = 0.2627 * px[0] + 0.6780 * px[1] + 0.0593 * px[2];
+            let l = if l.is_finite() { l.max(0.0) } else { 0.0 };
+            if let (Some(s), Some(c)) = (sum.get_mut(gy * gw + gx), count.get_mut(gy * gw + gx)) {
+                *s += f64::from(l);
+                *c += 1;
+            }
+        }
+        let stops = sum
+            .iter()
+            .zip(&count)
+            .map(|(s, &c)| ((s / f64::from(c.max(1))) as f32 + 1e-7).log2())
+            .collect();
+        Some(Self {
+            width: gw,
+            height: gh,
+            stops,
+        })
+    }
+
+    /// The edges at each cell (stops to the right and below, at most one stop, so a street lamp counts no more than
+    /// the skyline).
+    fn edges(&self) -> Vec<f32> {
+        let at = |x: usize, y: usize| self.stops.get(y * self.width + x).copied().unwrap_or(0.0);
+        (0..self.width * self.height)
+            .map(|i| {
+                let (x, y) = (i % self.width, i / self.width);
+                let c = at(x, y);
+                let dx = at((x + 1).min(self.width - 1), y) - c;
+                let dy = at(x, (y + 1).min(self.height - 1)) - c;
+                dx.hypot(dy).min(1.0)
+            })
+            .collect()
+    }
+
+    /// Whether `self` and `other` show the scene in the same place, to about a cell (a 160th of the width): their
+    /// edges agree, and no better a few cells further along (a pan, a drone). Clouds move in front of a still
+    /// camera too: the land's and the horizon's edges, which stay, outweigh theirs.
+    #[must_use]
+    pub fn place(&self, other: &Self) -> Place {
+        if self.width != other.width || self.height != other.height {
+            return Place::Unsure;
+        }
+        let (near, far) = agreement(&self.edges(), &other.edges(), self.width, self.height, 4);
+        if near > 0.15 && near >= far {
+            Place::Same
+        } else if far > 0.15 && far > near {
+            Place::Moved
+        } else {
+            Place::Unsure
+        }
+    }
+
+    /// Whether a camera that took `self` and soon after `other` stood still: [`Self::place`], and no better agreement up
+    /// to a quarter of the width away either. A pan along a level horizon agrees with itself wherever it
+    /// went, only better in the right place.
+    #[must_use]
+    pub fn still(&self, other: &Self) -> bool {
+        if self.place(other) != Place::Same {
+            return false;
+        }
+        let (a, w, h) = self.coarse_edges();
+        let (near, far) = agreement(&a, &other.coarse_edges().0, w, h, 10);
+        near >= far
+    }
+
+    /// The edges averaged over blocks of 4 × 4 cells, and their number across and down.
+    fn coarse_edges(&self) -> (Vec<f32>, usize, usize) {
+        const BLOCK: usize = 4;
+        let (w, h) = (self.width.div_ceil(BLOCK), self.height.div_ceil(BLOCK));
+        let mut sum = vec![0.0f32; w * h];
+        for (i, e) in self.edges().iter().enumerate() {
+            let (x, y) = (i % self.width / BLOCK, i / self.width / BLOCK);
+            if let Some(s) = sum.get_mut(y * w + x) {
+                *s += e;
+            }
+        }
+        (sum, w, h)
+    }
+}
+
+/// Where the scene of one frame is in another ([`LightGrid::place`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// In the same place.
+    Same,
+    /// A few cells further along: the camera moved.
+    Moved,
+    /// Nothing agrees: other light, fog, another scene.
+    Unsure,
+}
+
+/// The best correlation of the edges `a` with `b` (both `w` × `h`) moved by at most one cell, and by more, up to
+/// `reach` cells each way.
+fn agreement(a: &[f32], b: &[f32], w: usize, h: usize, reach: isize) -> (f64, f64) {
+    let (w, h) = (w as isize, h as isize);
+    // Correlation of the edges with `b` moved by (dx, dy).
+    let agree = |dx: isize, dy: isize| -> f64 {
+        let (mut n, mut sa, mut sb, mut aa, mut bb, mut ab) =
+            (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for y in dy.max(0)..(h + dy).min(h) {
+            for x in dx.max(0)..(w + dx).min(w) {
+                let (Some(&p), Some(&q)) = (
+                    a.get((y * w + x) as usize),
+                    b.get(((y - dy) * w + x - dx) as usize),
+                ) else {
+                    continue;
+                };
+                let (p, q) = (f64::from(p), f64::from(q));
+                n += 1.0;
+                sa += p;
+                sb += q;
+                aa += p * p;
+                bb += q * q;
+                ab += p * q;
+            }
+        }
+        let (va, vb) = (aa * n - sa * sa, bb * n - sb * sb);
+        if va > 1e-9 && vb > 1e-9 {
+            (ab * n - sa * sb) / (va * vb).sqrt()
+        } else {
+            0.0
+        }
+    };
+    let (mut near, mut far) = (0.0f64, 0.0f64);
+    // Half the frame at least stays in both.
+    let (rx, ry) = (reach.min(w / 2), reach.min(h / 2));
+    for dy in -ry..=ry {
+        for dx in -rx..=rx {
+            let r = agree(dx, dy);
+            if dx.abs() <= 1 && dy.abs() <= 1 {
+                near = near.max(r);
+            } else {
+                far = far.max(r);
+            }
+        }
+    }
+    (near, far)
+}
+
+/// The sky of a still camera's frame from the mattes found in the frames around it: their mean by weight. What is sky in
+/// one frame and not in the next (a dark bank of cloud over the horizon, found as sky or as land by a hair) then fades
+/// in and out instead of switching a mask's edit on and off from frame to frame. Mattes of another size than the first are
+/// left out; `None` without any weight.
+#[must_use]
+pub fn mean_matte(parts: &[(f32, &SkyMatte)]) -> Option<SkyMatte> {
+    let first = parts.first()?.1;
+    let mut sum = vec![0.0f32; first.data.len()];
+    let mut weight = 0.0f32;
+    for (w, m) in parts {
+        if *w > 0.0 && m.width == first.width && m.height == first.height && m.data.len() == sum.len() {
+            weight += w;
+            for (s, v) in sum.iter_mut().zip(&m.data) {
+                *s += w * f32::from(*v);
+            }
+        }
+    }
+    (weight > 0.0).then(|| SkyMatte {
+        width: first.width,
+        height: first.height,
+        data: sum
+            .iter()
+            .map(|s| (s / weight).round().clamp(0.0, 255.0) as u8)
+            .collect(),
+    })
+}
+
 /// Whether two mattes of one size put the sky in different places: more than a twentieth of the
 /// frame is sky in one and not in the other (a camera that moved). Of other sizes: `false`.
 #[must_use]
@@ -70,25 +260,11 @@ pub fn find_sky(rgb: &[f32], width: usize, height: usize, out_w: usize, out_h: u
         return None;
     }
     // The grid: box-averaged luminance, in stops.
-    let gw = GRID.min(width);
-    let gh = ((height as f64 * gw as f64 / width as f64).round() as usize).clamp(8, 4 * GRID);
-    let mut sum = vec![0.0f64; gw * gh];
-    let mut count = vec![0u32; gw * gh];
-    for (i, px) in rgb.as_chunks::<3>().0.iter().enumerate() {
-        let (x, y) = (i % width, i / width);
-        let (gx, gy) = (x * gw / width, y * gh / height);
-        let l = 0.2627 * px[0] + 0.6780 * px[1] + 0.0593 * px[2];
-        let l = if l.is_finite() { l.max(0.0) } else { 0.0 };
-        if let (Some(s), Some(c)) = (sum.get_mut(gy * gw + gx), count.get_mut(gy * gw + gx)) {
-            *s += f64::from(l);
-            *c += 1;
-        }
-    }
-    let raw: Vec<f32> = sum
-        .iter()
-        .zip(&count)
-        .map(|(s, &c)| ((s / f64::from(c.max(1))) as f32 + 1e-7).log2())
-        .collect();
+    let LightGrid {
+        width: gw,
+        height: gh,
+        stops: raw,
+    } = LightGrid::of(rgb, width, height)?;
     // Stars, planes, noise: a 3 × 3 median takes out what is a pixel or two across.
     let at = |v: &[f32], x: isize, y: isize| -> f32 {
         let (x, y) = (
@@ -459,6 +635,51 @@ mod tests {
             let b = find_sky(&brighter, w, h, w, h).unwrap();
             assert!((b.coverage() - m.coverage()).abs() < 0.02, "{name}");
         }
+    }
+
+    /// Two frames of a still camera agree although clouds came up; a camera moved by a few cells, and one turned to
+    /// another place, do not.
+    #[test]
+    fn a_still_camera_is_told_from_a_moved_one() {
+        let (w, h) = (320, 200);
+        let grid = |rgb: &[f32]| LightGrid::of(rgb, w, h).unwrap();
+        let (clear, _) = scene(w, h, -2.0, 0.8, -4.5, false, false, false);
+        let (cloudy, _) = scene(w, h, -3.0, 0.8, -5.0, false, false, true);
+        assert!(grid(&clear).still(&grid(&cloudy)));
+        // Panned by a 32nd of the width.
+        let moved: Vec<f32> = (0..w * h)
+            .flat_map(|i| {
+                let from = i / w * w + (i % w + 10) % w;
+                [0, 1, 2].map(|c| cloudy[from * 3 + c])
+            })
+            .collect();
+        assert!(!grid(&clear).still(&grid(&moved)));
+        // Panned by a tenth of the width along a level horizon: the horizon alone agrees where it was.
+        let along: Vec<f32> = (0..w * h)
+            .flat_map(|i| {
+                let from = i / w * w + (i % w + 32) % w;
+                [0, 1, 2].map(|c| cloudy[from * 3 + c])
+            })
+            .collect();
+        assert!(!grid(&cloudy).still(&grid(&along)));
+        let upside_down: Vec<f32> = cloudy.chunks(3).rev().flatten().copied().collect();
+        assert!(!grid(&clear).still(&grid(&upside_down)));
+    }
+
+    /// A part that is sky in every second frame is half sky in all of them, not on and off.
+    #[test]
+    fn a_mean_matte_fades_what_flips() {
+        let matte = |flips: u8| SkyMatte {
+            width: 3,
+            height: 1,
+            data: vec![255, flips, 0],
+        };
+        let (on, off) = (matte(255), matte(0));
+        let mean = mean_matte(&[(1.0, &on), (1.0, &off)]).unwrap();
+        assert_eq!((mean.data[0], mean.data[2]), (255, 0));
+        assert!((100..156).contains(&mean.data[1]), "{}", mean.data[1]);
+        assert!(mean_matte(&[(0.0, &on)]).is_none());
+        assert!(mean_matte(&[]).is_none());
     }
 
     #[test]

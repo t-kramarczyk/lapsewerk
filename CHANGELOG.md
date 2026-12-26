@@ -1,5 +1,58 @@
 # Änderungen
 
+## 0.4.4 (26.12.2026)
+
+Wer seine Keyframes in einem anderen Raw-Programm bearbeitet, bekommt jetzt einen Film, der dessen Bild näher kommt, am
+deutlichsten mit dem Farbprofil deiner Keyframes (Schritt 4, „Dieses Profil nehmen“; bei Nachtserien bleibt der Kamera-Look empfohlen). Himmel und
+Wolken behalten in fast allen Serien eher die Farbe, die du eingestellt hast, und ein maskierter Himmel springt bei stehender
+Kamera nicht mehr. Ändern kann sich ein Film außerdem mit einem gewählten Farbprofil oder einer Himmelmaske, sonst
+sieht er in aller Regel aus wie bisher.
+
+**Bitte vor dem Update lesen:** Bestehende Projekte mit Keyframes aus einem anderen Raw-Programm sehen mit 0.4.4 etwas anders aus.
+Stell eine laufende Lieferung deshalb am besten mit 0.4.3 fertig. App und Kommandozeile sagen es beim ersten Öffnen einmal. Am
+deutlichsten ist der Unterschied bei HDR-Filmen: Mit angehobenen Tiefen werden die dunkelsten Bereiche dort um eine bis
+mehrere Blenden heller. Das ist richtig so, 0.4.3 zeigte sie zu dunkel.
+
+**Nicht alles wird besser:** In einer Serie wird der Wald nach Sonnenaufgang etwas dunkler, und in einer Tagserie bekommt der Himmel
+einen leichten Türkiston.
+
+- **Farben näher an anderen Raw-Programmen:** Gemessen an Einzelbildern aus 16 Serien, deren Keyframes aus einem anderen
+  Raw-Programm stammen, im Vergleich mit dessen fertigen Bildern. Der Farbabstand (ΔE, kleiner ist besser) sank im Mittel von
+  9,3 auf 8,0. Am meisten gewinnen eine Nachtserie mit Weißabgleich „Automatisch“ (12,5 auf 7,8) und eine Tagserie mit weit
+  verstelltem Weißabgleich (17,5 auf 10,6; sie bleibt damit deutlich entfernt). Zwei Serien liegen etwas weiter weg
+  als vorher: eine bei Tag (6,1 statt 5,8), eine bei Nacht (13,5 statt 13,2). Behoben sind:
+  - **Weißabgleich „Automatisch“:** Steht in der XMP-Datei neben „Automatisch“ die ermittelte Farbtemperatur, nimmt
+    Lapsewerk jetzt genau diese. Vorher zählte sie nicht, und die Farben sprangen mit dem Weißabgleich der Kamera – Wolken
+    wurden in einzelnen Bildern grünlich statt warm. Steht in jedem Foto eine andere Temperatur, gleicht Lapsewerk sie wie bisher
+    über etwa zwei Sekunden Film aus, damit die Farben nicht flackern.
+  - **Aufhellende Vignette:** Eine positive Vignette legte einen weißlichen Schleier über dunkle Ecken. Jetzt hellt sie auf,
+    ohne Schwarz anzuheben.
+  - **Negative Tiefen** verdunkelten sehr dunkle Nachtbilder zu stark und wirken dort jetzt halb so stark.
+  - **Positive Tiefen** hoben die dunkelsten Bereiche um bis zu 2 Blenden zusätzlich an; das war an nur einer Serie
+    eingestellt und für andere Nachtserien zu viel. Jetzt sind es bis zu 1,6 Blenden.
+  - **Kameraprofil und Weißabgleich:** Ein Kameraprofil verschiebt einzelne Farbtöne nach einer Tabelle. Lapsewerk wandte
+    sie bisher auf die Farben an, wie die Kamera sie aufgenommen hatte, und stellte den gewünschten Weißabgleich erst danach
+    ein. Lagen beide weit auseinander, konnte blauer Himmel lila werden. Jetzt kommt zuerst der Weißabgleich, dann die Tabelle –
+    für ein gewähltes Profil und für das Profil, das eine DNG-Datei selbst mitbringt.
+- **Himmelmaske ohne Farbsprünge:** Lapsewerk suchte den Himmel bisher in jedem Bild für sich. Eine dunkle
+  Wolkenbank über dem Horizont zählte dann mal als Himmel, im nächsten Bild als Land, und die Bearbeitung der Maske
+  sprang dort an und aus. Steht die Kamera still, mittelt Lapsewerk den Himmel jetzt über rund zwei Sekunden Film; das
+  Farbflackern einer Testserie mit Himmelmaske sank dadurch in der Dämmerung von 0,53 auf 0,45 ΔE. Bewegt sich die Kamera,
+  behält jedes Bild seinen eigenen Himmel wie bisher; die Maske kann dann in hellen Wolken Flecken haben. App und Protokoll raten
+  in diesem Fall, den Himmel zu prüfen und sonst einen Verlauf zu nehmen. Beginnt oder endet eine Bewegung mitten in der Serie,
+  geht das eine allmählich in das andere über.
+- **Vorschau so hell wie der Film:** Bei Keyframes aus einer anderen Raw-Software zeigte die Vorschau dunkle Bereiche
+  mit angehobenen Tiefen zu dunkel. Der normale Film war richtig. HDR-Filme hatten denselben Fehler: Die dunkelsten
+  Bereiche waren dort 1 bis etwa 4 Blenden dunkler als im normalen Film und sind jetzt gleich hell.
+- **Unlesbare XMP-Dateien:** Eine beschädigte oder leere XMP-Datei zählte als Keyframe mit Standardwerten, und das Bild sprang im
+  Film heraus. Jetzt zählt sie nicht: Das Bild wird aus den Nachbar-Keyframes übergeblendet. App und Protokoll nennen es, die
+  Datei bleibt unverändert.
+- **Unmögliche Farbtemperatur:** Steht in einer XMP-Datei eine Temperatur, die es nicht gibt (0, keine Zahl, außerhalb von 2000 bis
+  50000 K), wurde das Bild blau. Jetzt gilt dort der Weißabgleich der Kamera, *Farbflackern
+  glätten* gleicht ihn an die Nachbarbilder an, und Lapsewerk meldet es.
+- **Klarere Texte in der App:** Schritt 4 widerspricht sich beim Farbprofil nicht mehr, Schritt 3 sagt, dass die Bilder dort noch
+  ohne Helligkeitsausgleich zu sehen sind, und Schritt 1 zählt eingefügte Bilder überall gleich.
+
 ## 0.4.3 (24.12.2026)
 
 - **Fremde Fotos in der Serie:** Lagen Fotos einer anderen Aufnahme im Ordner – etwa aus einer anderen Nacht mit

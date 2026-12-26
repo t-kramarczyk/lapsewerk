@@ -788,10 +788,11 @@ fn photos(app: &mut App, ui: &mut egui::Ui) {
                 ui.label(theme::title(t.sequence));
                 ui.add_space(6.0);
                 // Photos left out (damaged): how many frames the video gets once they are filled.
+                // Pauses in the capture count too: the same number the video's length below names.
                 let left_out: usize = app
                     .project
                     .as_ref()
-                    .map_or(0, |p| p.skipped_gaps.iter().map(|(_, m)| m).sum());
+                    .map_or(0, crate::app::ProjectState::gap_frames);
                 if left_out > 0 {
                     fact(
                         ui,
@@ -1588,8 +1589,17 @@ fn keyframes(app: &mut App, ui: &mut egui::Ui) {
         .seq
         .as_ref()
         .is_some_and(|s| crate::work::try_lock(s).is_none_or(|s| !s.keyframe_frames().is_empty()));
-    let suggested = open_suggestions(p.suggestions(&a), &saved, p.frames());
-    let mut all: Vec<usize> = saved.iter().chain(&suggested).copied().collect();
+    // A frame whose XMP can't be read is in the list as such: no keyframe, and not suggested as one either
+    // (its file is never written over).
+    let unreadable = p.unreadable.clone();
+    let mut suggested = open_suggestions(p.suggestions(&a), &saved, p.frames());
+    suggested.retain(|f| !unreadable.contains(f));
+    let mut all: Vec<usize> = saved
+        .iter()
+        .chain(&suggested)
+        .chain(&unreadable)
+        .copied()
+        .collect();
     all.sort_unstable();
     all.dedup();
     let editing = p.edit.as_ref().map(|e| e.frame);
@@ -1634,7 +1644,13 @@ fn keyframes(app: &mut App, ui: &mut egui::Ui) {
                     };
                     ui.label(RichText::new(crate::text::counted(text, taken)).color(theme::MUTED));
                     // On a line of its own: the export's note about strong colours points here.
-                    ui.label(RichText::new(t.keyframes_colours).color(theme::MUTED));
+                    let colours = if p.finish.usable_camera_profile().is_some() {
+                        t.keyframes_colours_profile
+                    } else {
+                        t.keyframes_colours
+                    };
+                    ui.label(RichText::new(colours).color(theme::MUTED));
+                    ui.label(RichText::new(t.keyframes_unevened).color(theme::MUTED));
                 }
             }
             if let Some(p) = &app.project
@@ -1674,12 +1690,25 @@ fn keyframes(app: &mut App, ui: &mut egui::Ui) {
             if let Some(p) = &app.project
                 && !p.unreadable.is_empty()
             {
-                let frames: Vec<String> = p.unreadable.iter().map(|f| (f + 1).to_string()).collect();
+                let frames = crate::text::frames_list(&p.unreadable);
                 ui.label(
-                    RichText::new(t.sidecar_unreadable.replace("{frames}", &frames.join(", ")))
+                    RichText::new(t.sidecar_unreadable.replace("{frames}", &frames))
                         .color(theme::WARN)
                         .size(12.5),
                 );
+            }
+            if let Some(p) = &app.project {
+                for (f, values) in p.unusable_wb.iter().take(3) {
+                    ui.label(
+                        RichText::new(
+                            t.sidecar_white_balance
+                                .replace("{frame}", &(f + 1).to_string())
+                                .replace("{values}", &values.join(", ")),
+                        )
+                        .color(theme::WARN)
+                        .size(12.5),
+                    );
+                }
             }
             ui.add_space(4.0);
             // A solid bar, seen at rest (the floating one is invisible until hovered).
@@ -1693,11 +1722,18 @@ fn keyframes(app: &mut App, ui: &mut egui::Ui) {
                 .show(ui, |ui| {
                     for &f in &all {
                         // Saved and edited, saved and following the edited ones, or a suggestion.
-                        let state = (has_sidecars && saved.contains(&f))
-                            .then(|| !untouched.iter().any(|(u, _)| *u == f));
-                        if keyframe_row(ui, list_w, f, state, locked.contains(&f), editing == Some(f), t)
-                            .clicked()
-                        {
+                        let state = if unreadable.contains(&f) {
+                            RowState::Unreadable
+                        } else if !(has_sidecars && saved.contains(&f)) {
+                            RowState::Suggested
+                        } else if !untouched.iter().any(|(u, _)| *u == f) {
+                            RowState::Edited
+                        } else if locked.contains(&f) {
+                            RowState::Locked
+                        } else {
+                            RowState::Automatic
+                        };
+                        if keyframe_row(ui, list_w, f, state, editing == Some(f), t).clicked() {
                             pick = Some(f);
                         }
                     }
@@ -1798,7 +1834,9 @@ fn keyframes(app: &mut App, ui: &mut egui::Ui) {
                 app.mask_actions(actions);
             }
             ui.add_space(8.0);
-            filmstrip(app, ui, &all);
+            // An unreadable XMP is in the list to be found, but no keyframe to mark.
+            let marked: Vec<usize> = all.iter().copied().filter(|f| !unreadable.contains(f)).collect();
+            filmstrip(app, ui, &marked);
             ui.add_space(8.0);
             curve(app, ui, 170.0);
         });
@@ -2058,13 +2096,27 @@ fn filmstrip(app: &mut App, ui: &mut egui::Ui, keyframes: &[usize]) {
     }
 }
 
-/// A keyframe in the list: its frame, and whether it is saved or a suggestion.
+/// What a row of the keyframe list stands for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowState {
+    /// Saved, edited by hand.
+    Edited,
+    /// Saved, following the edited ones.
+    Automatic,
+    /// Automatic, but its XMP read-only or linked: it keeps its look.
+    Locked,
+    /// Not made yet.
+    Suggested,
+    /// An XMP nothing can read: no keyframe.
+    Unreadable,
+}
+
+/// A keyframe in the list: its frame, and what it is.
 fn keyframe_row(
     ui: &mut egui::Ui,
     width: f32,
     frame: usize,
-    saved: Option<bool>,
-    locked: bool,
+    state: RowState,
     selected: bool,
     t: &Texts,
 ) -> egui::Response {
@@ -2093,7 +2145,7 @@ fn keyframe_row(
         c + Vec2::new(0.0, d),
         c + Vec2::new(-d, 0.0),
     ];
-    if saved.is_some() {
+    if !matches!(state, RowState::Suggested | RowState::Unreadable) {
         p.add(egui::Shape::convex_polygon(pts, theme::ACCENT, Stroke::NONE));
     } else {
         p.add(egui::Shape::closed_line(pts, Stroke::new(1.5, theme::ACCENT)));
@@ -2105,12 +2157,12 @@ fn keyframe_row(
         FontId::proportional(14.5),
         theme::TEXT,
     );
-    let (badge, color) = match saved {
-        Some(true) => (t.saved, theme::GOOD),
-        // Automatic, but its XMP read-only or linked: it keeps its look.
-        Some(false) if locked => (t.auto_locked, theme::WARN),
-        Some(false) => (t.auto_keyframe, theme::MUTED),
-        None => (t.suggested, theme::MUTED),
+    let (badge, color) = match state {
+        RowState::Edited => (t.saved, theme::GOOD),
+        RowState::Locked => (t.auto_locked, theme::WARN),
+        RowState::Automatic => (t.auto_keyframe, theme::MUTED),
+        RowState::Suggested => (t.suggested, theme::MUTED),
+        RowState::Unreadable => (t.xmp_unreadable, theme::WARN),
     };
     p.text(
         Pos2::new(rect.right() - 12.0, rect.center().y),
@@ -2523,8 +2575,11 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
                                 )));
                             }
                             // A night under a dark sky: colour profiles flicker and are noisier there.
+                            // Said before the choice too, where the keyframes' profile is offered below.
                             if usable.is_some() && night_sky {
                                 hints.push(ProfileHint::warn(t.camera_profile_night));
+                            } else if night_sky && keyframe_found.is_some() {
+                                hints.push(ProfileHint::small(t.camera_profile_night));
                             }
                             // The profile the keyframes were edited with: said, and offered when installed.
                             let mut keyframes_chosen = None;
@@ -2567,13 +2622,18 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
                                 });
                             }
                             // One or two sentences; the rest behind "more" (and in the step's help).
-                            hints.push(ProfileHint::small(t.camera_profile_hint));
+                            // Only without a profile the keyframes name: that one is said and recommended
+                            // above, "stay with the camera look" beside it said the opposite.
+                            if keyframe_profile.is_none() {
+                                hints.push(ProfileHint::small(t.camera_profile_hint));
+                            }
                             let later = hints.split_off(hints.len().min(PROFILE_HINTS_SHOWN));
                             for h in &hints {
                                 if let Some(path) = h.show(ui, t.camera_profile_keyframes_take) {
                                     camera_profile_to = Some(Some(path));
                                 }
                             }
+                            ui.label(theme::small(t.camera_profile_see));
                             egui::CollapsingHeader::new(theme::small(t.camera_profile_more))
                                 .id_salt("camera_profile_more")
                                 .default_open(false)
@@ -3390,6 +3450,15 @@ fn preview_page(app: &mut App, ui: &mut egui::Ui) {
         }
     }
     ui.label(theme::small(t.preview_note));
+    // A sky mask while the camera moves: its sky is found photo by photo, so it is to be looked at here.
+    if app
+        .project
+        .as_ref()
+        .and_then(|p| p.corrected.as_ref())
+        .is_some_and(|c| !c.sky_moving.is_empty())
+    {
+        ui.label(RichText::new(t.sky_mask_moving).color(theme::WARN).size(12.5));
+    }
     // Dust found while its removal is off: said under the preview, which shows it.
     let dust = app
         .project

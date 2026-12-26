@@ -1768,6 +1768,9 @@ fn import(args: &[String]) -> Result<(), String> {
     if !camera_only.is_empty() {
         println!("{}", camera_only_words(camera_only.len()));
     }
+    for line in lapsewerk_studio::sidecar_words(&seq) {
+        println!("{line}");
+    }
     if let Some(old) = previous {
         let mut c = old.changes(&files);
         let skipped = app_skipped(&old, &folder);
@@ -2153,12 +2156,16 @@ fn run(args: &Args) -> Result<(), String> {
             names.join(", ")
         );
     }
-    let unreadable = seq.unreadable_sidecars();
-    if !unreadable.is_empty() {
-        println!(
-            "keyframes:     the sidecar of frame(s) {:?} (from 1) holds no settings Lapsewerk can read (damaged, or another program's): developed with the defaults",
-            unreadable.iter().map(|f| f + 1).collect::<Vec<_>>()
-        );
+    for line in lapsewerk_studio::sidecar_words(&seq) {
+        println!("{line}");
+    }
+    // (asked before the analysis, which then names this version: said once)
+    let app = lapsewerk_develop::project::Project::load(&args.folder)
+        .ok()
+        .flatten()
+        .and_then(|p| p.app);
+    if lapsewerk_studio::cache::colours_changed(&seq, &args.folder, app.as_ref()) {
+        println!("{}", lapsewerk_studio::COLOURS_CHANGED_WORDS);
     }
     let opened = started.elapsed();
     let n = seq.len();
@@ -2576,7 +2583,7 @@ fn report(a: &Analysis, n: usize, after_gaps: &[usize]) {
         );
     } else {
         println!(
-            "steps:         {with_sensor} checked against the sensor data, whose step is used (the ramp stays smooth either way): {confirmed} matched the EXIF step, {} differed (e.g. a step the camera reported but the picture does not show){}",
+            "steps:         {with_sensor} change(s) of the camera's exposure measured in the photos: {confirmed} as the camera noted them, {} different (normal: cameras note rounded steps, at times one the picture does not show). The measured value is used, so the brightness stays smooth{}",
             with_sensor - confirmed,
             {
                 // Those without sensor data: the EXIF step unless the pictures showed none.
@@ -2600,8 +2607,14 @@ fn report(a: &Analysis, n: usize, after_gaps: &[usize]) {
             }
         );
     }
-    const LISTED: usize = 40;
-    for c in a.checks.iter().take(LISTED) {
+    // Only those that say something: a step as the camera noted it is no news.
+    const LISTED: usize = 10;
+    let told: Vec<_> = a
+        .checks
+        .iter()
+        .filter(|c| seen(c) || (c.used - c.reported).abs() >= 1e-9)
+        .collect();
+    for c in told.iter().copied().take(LISTED) {
         if seen(&c) {
             println!(
                 "  frame {:>5}: seen in the pictures, used {:+.2}",
@@ -2610,7 +2623,7 @@ fn report(a: &Analysis, n: usize, after_gaps: &[usize]) {
             );
         } else {
             println!(
-                "  frame {:>5}: EXIF {:+.2}, sensor {}, used {:+.2}",
+                "  frame {:>5}: noted {:+.2} stops, measured {}, used {:+.2}",
                 c.frame + 1,
                 c.reported,
                 c.measured.map_or("–".into(), |m| format!("{m:+.2}")),
@@ -2618,14 +2631,14 @@ fn report(a: &Analysis, n: usize, after_gaps: &[usize]) {
             );
         }
     }
+    if told.len() > LISTED {
+        println!("  … and {} more", told.len() - LISTED);
+    }
     println!(
         "measured:      {}/{n} frames ({} failed)",
         a.compensated.iter().flatten().count(),
         a.as_shot.failures.len()
     );
-    if a.checks.len() > LISTED {
-        println!("  … and {} more", a.checks.len() - LISTED);
-    }
     for (i, e) in a.as_shot.failures.iter().take(5) {
         println!("  frame {}: {e}", i + 1);
     }
