@@ -292,10 +292,14 @@ vergleichen (Probevideo). Regler wie Klarheit und Dunst entfernen wirken in Ligh
 anderen Programm: wer den Tag plastischer möchte, erhöht sie im Keyframe ein wenig. Angehobene Tiefen aus Keyframes
 eines anderen Raw-Programms hellen auch die dunkelsten Stellen auf (ein Wald unter hellem Himmel), um höchstens 1,6 Blenden
 zusätzlich; negative Tiefen aus solchen Keyframes wirken nur halb so stark. Beides nähert sich dem anderen Programm an, trifft es aber
-nicht genau; das Protokoll sagt es in einer Zeile `shadows:`. Eine Landschaftsmaske „Himmel“ aus solchen
+nicht genau; das Protokoll sagt es in einer Zeile `shadows:`. Mit einem Farbprofil, das eine eigene Tonkurve mitbringt (etwa „Camera
+Standard“), entwickelt Lapsewerk solche Keyframes bei eingemessenen Kameras etwas heller (Zeile `profile:`), weil das Profil sonst
+zu dunkel wirkt. Eine Landschaftsmaske „Himmel“ aus solchen
 Keyframes wirkt als Himmel-Maske, die Lapsewerk selbst findet: Steht die Kamera still, gleicht es sie über etwa zwei Sekunden Film
 aus; bewegt sie sich, bekommt jedes Bild seine eigene Maske, mit weichem Übergang dazwischen. Die Zeile `sky mask:` im Protokoll sagt,
-was gilt. Bei bewegter Kamera kann die Maske in hellen Wolken Flecken haben: den Himmel in der Vorschau prüfen und sonst einen Verlauf nehmen. Andere Teile einer Landschaftsmaske (Berge,
+was gilt. Bei bewegter Kamera kann die Maske in hellen Wolken Flecken haben: den Himmel in der Vorschau prüfen und sonst einen Verlauf nehmen. Schritt 5
+und das Protokoll nennen dazu die Fotos, in denen jedes seine eigene Maske hat (der Bereich reicht etwas über die Bewegung hinaus);
+in der App führt ein Knopf zum ersten davon. Andere Teile einer Landschaftsmaske (Berge,
 Pflanzen, Wasser) und Punktfarben in einer Maske gibt es hier nicht; die Zeile `masks:` im Protokoll nennt je Keyframe,
 welche Masken wirken und was wegbleibt. Kräftige Himmel (blaue Stunde, mit Belichtung angehoben) können dabei im
 Blaukanal anschlagen und Zeichnung verlieren; dagegen hilft weniger Sättigung im Keyframe, und wer im Grading
@@ -449,7 +453,8 @@ lapsewerk render ORDNER --out hlg.mov --hdr hlg                 # HLG, sieht auc
 ```
 `--hdr-peak 3` legt fest, wie viele Blendenstufen die Lichter über Weiß reichen dürfen. Für PQ sind höchstens 5
 möglich, für HLG höchstens 2,3. HEVC mit PQ bekommt HDR10-Metadaten, an denen Fernseher und YouTube die Lichter
-ausrichten.
+ausrichten. Ein heller blauer Himmel kann in HDR deutlich blauer aussehen als in der normalen Fassung, weil Blau dort nicht
+am Anschlag endet. Wer beide Fassungen abgibt, vergleicht sie am besten vorher.
 
 ## Alle Optionen
 

@@ -3451,13 +3451,40 @@ fn preview_page(app: &mut App, ui: &mut egui::Ui) {
     }
     ui.label(theme::small(t.preview_note));
     // A sky mask while the camera moves: its sky is found photo by photo, so it is to be looked at here.
-    if app
+    let moving: Vec<(usize, usize)> = app
         .project
         .as_ref()
         .and_then(|p| p.corrected.as_ref())
-        .is_some_and(|c| !c.sky_moving.is_empty())
-    {
-        ui.label(RichText::new(t.sky_mask_moving).color(theme::WARN).size(12.5));
+        .map(|c| c.sky_moving.clone())
+        .unwrap_or_default();
+    if !moving.is_empty() {
+        let mut go = None;
+        ui.label(
+            RichText::new(t.sky_mask_moving.replace(
+                "{photos}",
+                &lapsewerk_studio::photo_ranges(&moving, 4, t.sky_mask_parts),
+            ))
+            .color(theme::WARN)
+            .size(12.5),
+        );
+        // Where to look, one click away: the first photo of each part named.
+        ui.horizontal_wrapped(|ui| {
+            for &(from, _) in moving.iter().take(4) {
+                if ui
+                    .add(theme::secondary(
+                        t.go_to_photo.replace("{n}", &(from + 1).to_string()),
+                    ))
+                    .clicked()
+                {
+                    go = Some(from);
+                }
+            }
+        });
+        if let (Some(f), Some(p)) = (go, app.project.as_mut()) {
+            p.cursor = f.min(p.frames().saturating_sub(1));
+            p.mode = PreviewMode::Frames;
+            p.playing = None;
+        }
     }
     // Dust found while its removal is off: said under the preview, which shows it.
     let dust = app
@@ -4319,6 +4346,13 @@ fn export(app: &mut App, ui: &mut egui::Ui) {
                                     .color(theme::WARN)
                                     .size(12.5),
                                 );
+                                if !r.complete && why.split("; ").any(|w| w.starts_with("program: ")) {
+                                    ui.label(
+                                        RichText::new(t.target_other_version)
+                                            .color(theme::WARN)
+                                            .size(12.5),
+                                    );
+                                }
                             }
                             // Named: what is there besides this render.
                             let list = |names: &[String]| {

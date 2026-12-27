@@ -477,6 +477,26 @@ pub fn brightness_matched(own_tone: bool, make: &str, model: &str) -> bool {
             .is_some()
 }
 
+/// How much of the camera's exposure offset a profile with a tone curve of its own is given
+/// ([`own_curve_exposure`]). All of it comes closest to the finished pictures, but the brighter film's colours flicker
+/// 9 % more (a mountain series, 507 frames; the limit is 5 %); half stays inside.
+const OWN_CURVE_SHARE: f64 = 0.5;
+
+/// The exposure (stops) a profile with a tone curve of its own gets on the camera `make` `model`: a raw that is no DNG
+/// does not say the exposure offset its camera counts on. LightCraft adds the measured one
+/// (`default_tone::measured_camera_ev`) only to its own default curve, so a profile that brings a curve came out
+/// darker. The offset was measured with a profile without a curve on a time-lapse of its own; against finished pictures
+/// of two day series through a profile with a curve, neither of them that one, it brings ΔE 5.2 to 4.0 and 10.7 to 8.4,
+/// of which [`OWN_CURVE_SHARE`] is used. `None`: no curve, a camera not measured, or the ILCE-7M4, whose series
+/// flickered 15 % more in colour with it and for which there are no finished pictures through such a profile.
+#[must_use]
+pub fn own_curve_exposure(own_tone: bool, make: &str, model: &str) -> Option<f64> {
+    let model = model_only(make, model);
+    lightcraft_engine::pipeline::default_tone::measured_camera_ev(make, &model)
+        .filter(|_| own_tone && !model.trim().eq_ignore_ascii_case("ILCE-7M4"))
+        .map(|ev| f64::from(ev) * OWN_CURVE_SHARE)
+}
+
 /// The profile among `found` that `name` names (its name, case and spacing aside).
 #[must_use]
 pub fn named<'a>(found: &'a [FoundProfile], name: &str) -> Option<&'a FoundProfile> {
@@ -539,6 +559,16 @@ fn name_of(profile_name: &str, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_profile_with_a_curve_gets_a_measured_cameras_exposure_offset() {
+        use super::own_curve_exposure;
+        assert!(own_curve_exposure(true, "SONY", "ILCE-6400").is_some_and(|e| e > 0.0));
+        assert_eq!(own_curve_exposure(false, "SONY", "ILCE-6400"), None);
+        for left_out in ["ILCE-6700", "ILCE-7M4", "SONY ILCE-7M4"] {
+            assert_eq!(own_curve_exposure(true, "SONY", left_out), None, "{left_out}");
+        }
+    }
+
+    #[test]
     fn a_profile_without_its_own_tone_is_matched_only_for_a_measured_camera() {
         use super::brightness_matched;
         assert!(brightness_matched(true, "SONY", "ILCE-6700"));
@@ -559,6 +589,7 @@ mod tests {
             [0.0557, -0.2040, 1.0570],
         ]);
         write_dcp(&DcpProfile {
+            default_black_render: 0,
             name: name.into(),
             camera_model: camera.into(),
             color: ColorData {

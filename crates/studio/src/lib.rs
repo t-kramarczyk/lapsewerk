@@ -1788,6 +1788,13 @@ pub(crate) fn note_keyframe_edits(
             "shadows:       keyframes from another raw editor: their Shadows lift the deepest parts further, as there (up to {stops:+.1} stops at full Shadows), and darken less where negative"
         ));
     }
+    if seq.deep_shadows().is_some()
+        && let Some(ev) = seq.profile_exposure()
+    {
+        rep.note(&format!(
+            "profile:       a camera profile with a tone curve of its own: {ev:+.2} stops, the exposure offset it counts on in this camera (keyframes from another raw editor)"
+        ));
+    }
     // One line per set of masks, with the keyframes that have it (a sequence whose every frame has a sidecar
     // says it once).
     let mut lines: Vec<(String, Vec<usize>)> = Vec::new();
@@ -1866,34 +1873,41 @@ fn sky_words(camera: &lapsewerk_develop::SkyCamera) -> Vec<String> {
                 .to_owned(),
         ];
     }
-    let mut at: Vec<String> = camera
-        .moving
-        .iter()
-        .take(6)
-        .map(|(a, b)| {
-            if a == b {
-                (a + 1).to_string()
-            } else {
-                format!("{}-{}", a + 1, b + 1)
-            }
-        })
-        .collect();
-    if camera.moving.len() > at.len() {
-        at.push(format!("… ({} parts)", camera.moving.len()));
-    }
+    let at = photo_ranges(&camera.moving, 6, "parts");
     let how = if camera.still {
         format!(
-            "the camera moves in photos {}: the sky is found in each photo alone there, elsewhere averaged over about 2 s of video, with a gradual change in between",
-            at.join(", ")
+            "the camera moves: in photos {at} the sky is found in each photo alone (that part reaches a little past the movement), elsewhere averaged over about 2 s of video, with a gradual change in between"
         )
     } else {
         "the camera moves: the sky is found in each photo alone".to_owned()
     };
     vec![
         format!("sky mask:      {how}"),
-        "hint:          a moving camera with a sky mask: look at the sky in the preview; where the mask has patches or jumps, use a gradient instead"
-            .to_owned(),
+        format!(
+            "hint:          a moving camera with a sky mask: look at the sky of photos {at} in the preview; where the mask has patches or jumps, use a gradient instead"
+        ),
     ]
+}
+
+/// Parts of a series in words, counted from 1: "17–49, 80–96"; more than `most` of them are counted (`parts`: the
+/// word for them).
+#[must_use]
+pub fn photo_ranges(ranges: &[(usize, usize)], most: usize, parts: &str) -> String {
+    let mut at: Vec<String> = ranges
+        .iter()
+        .take(most)
+        .map(|(a, b)| {
+            if a == b {
+                (a + 1).to_string()
+            } else {
+                format!("{}–{}", a + 1, b + 1)
+            }
+        })
+        .collect();
+    if ranges.len() > at.len() {
+        at.push(format!("… ({} {parts})", ranges.len()));
+    }
+    at.join(", ")
 }
 
 /// Says how far the keyframes' own settings change the brightness (`edits`, stops per frame), when
@@ -3258,6 +3272,25 @@ fn measure_headroom(brightest: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    /// The hint for a sky mask with a moving camera names the photos to look at, as the range each photo alone is
+    /// searched in (it reaches past the movement).
+    #[test]
+    fn a_moving_camera_under_a_sky_mask_names_its_photos() {
+        use lapsewerk_develop::SkyCamera;
+        let part = |moving: Vec<(usize, usize)>, still| super::sky_words(&SkyCamera { moving, still });
+        let said = part(vec![(16, 48)], true).join("\n");
+        assert!(
+            said.contains("in photos 17–49") && said.contains("sky of photos 17–49"),
+            "{said}"
+        );
+        assert!(said.contains("a little past the movement"), "{said}");
+        assert_eq!(part(Vec::new(), true).len(), 1);
+        assert_eq!(
+            super::photo_ranges(&[(3, 3), (8, 12), (20, 24)], 2, "parts"),
+            "4, 9–13, … (3 parts)"
+        );
+    }
+
     #[test]
     fn colour_flicker_is_said_by_brightness_from_day_into_night() {
         // 90 frames from bright to dark (6 stops), the colour calm by day and noisy by night.

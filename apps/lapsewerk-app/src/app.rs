@@ -4712,6 +4712,70 @@ mod tests {
         }
     }
 
+    /// One frame with `events`; where `label` was drawn (its middle), if it was.
+    fn click_frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        label: &str,
+    ) -> Option<egui::Pos2> {
+        fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Vec(all) => all.iter().find_map(|s| find(s, label)),
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            }
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440.0, 2400.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+        out.textures_delta.clear();
+        out.shapes.iter().find_map(|s| find(&s.shape, label))
+    }
+
+    #[test]
+    fn a_click_leads_to_the_photos_the_sky_mask_hint_names() {
+        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-sky-{}", std::process::id()));
+        let dir = frames("sky-hint", 12);
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.lang = Lang::De;
+        app.autopilot = Some(5);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        let p = app.project.as_mut().unwrap();
+        let known = p.corrected.take().expect("the preview is computed");
+        let mut c = Arc::into_inner(known).expect("held by nothing else once idle");
+        // Photos 5 to 8, and the last one alone.
+        c.sky_moving = vec![(4, 7), (11, 11)];
+        p.corrected = Some(Arc::new(c));
+        for (label, photo) in [("Zu Foto 12", 11), ("Zu Foto 5", 4)] {
+            app.project.as_mut().unwrap().mode = PreviewMode::Play;
+            click_frame(&mut app, &ctx, vec![], label);
+            let at = click_frame(&mut app, &ctx, vec![], label).expect("the button is shown");
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            click_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)], label);
+            click_frame(&mut app, &ctx, vec![button(true)], label);
+            click_frame(&mut app, &ctx, vec![button(false)], label);
+            let p = app.project.as_ref().unwrap();
+            assert_eq!(p.cursor, photo, "{label}");
+            assert!(p.mode == PreviewMode::Frames && p.playing.is_none(), "{label}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
     #[test]
     fn photos_of_another_shoot_are_offered_and_left_out_as_chosen() {
         let config =

@@ -73,7 +73,7 @@ pub fn render(
     if mw == 0 || mh == 0 {
         return Err("frame 0 rendered empty".into());
     }
-    let (box_w, box_h) = work_box(args, mw, mh, motion.is_some());
+    let (box_w, box_h, exact) = work_box(args, mw, mh, motion.is_some());
     // Stabilizing by whole pixels keeps the sharpness the same in every frame, but leaves up to half
     // a pixel of each jolt. In a smaller video that half pixel is a visible share of the picture
     // (a tripod bumped by wind jumps for one frame): below 2160 px on the long side the crop moves by
@@ -357,10 +357,11 @@ pub fn render(
         let job = if i < start || keep.contains(&i) {
             None
         } else {
-            Some(
-                seq.render_job(i, settings, box_w, box_h, output)
-                    .map_err(|e| e.to_string())?,
-            )
+            let mut job = seq
+                .render_job(i, settings, box_w, box_h, output)
+                .map_err(|e| e.to_string())?;
+            job.request.exact_size = exact;
+            Some(job)
         };
         jobs.push(Mutex::new(job));
     }
@@ -1732,17 +1733,22 @@ fn crop(
     Image16::new(width, height, data).ok_or_else(|| "crop size".to_owned())
 }
 
-/// The size each frame is rendered at for `args` from photos of `mw × mh` (any scale): the
-/// photo's shape around the video's, with room for stabilizing (`moves`) and a camera move.
 /// Videos smaller than this on their long side are stabilized by fractions of a pixel by themselves.
 pub const FINE_BELOW: usize = 2160;
 
-fn work_box(args: &RenderArgs, mw: usize, mh: usize, moves: bool) -> (usize, usize) {
+/// The size each frame is rendered at for `args` from photos of `mw × mh` (any scale): the
+/// photo's shape around the video's, with room for stabilizing (`moves`) and a camera move; and whether the
+/// render must come out at exactly this size (it has no margin).
+fn work_box(args: &RenderArgs, mw: usize, mh: usize, moves: bool) -> (usize, usize, bool) {
     let v = args.video;
-    // Fit the frame to the side that limits it, with a margin (8 px + 0.5 %): the render's size is
-    // rounded in more than one scaling step and must never come out short. The other side of the box
-    // follows from the aspect ratio, so LightCraft loads the source at the size needed instead of the
-    // whole sensor.
+    let zooms = args.framing.is_some_and(|m| m.max_zoom() > 1.0);
+    if !moves && !zooms {
+        let (w, h) = covering_box((v.width, v.height), (mw, mh));
+        return (w, h, true);
+    }
+    // Fit the frame to the side that limits it, with a margin (8 px + 0.5 %) beside the room to move in.
+    // The other side of the box follows from the aspect ratio, so LightCraft loads the source at the size
+    // needed instead of the whole sensor.
     // Stabilizing needs room to move the crop: the frame is rendered 4 % larger than it would be.
     // A camera move zooming in renders the frame as much larger, so the closest view still has a
     // source pixel for each video pixel.
@@ -1760,7 +1766,23 @@ fn work_box(args: &RenderArgs, mw: usize, mh: usize, moves: bool) -> (usize, usi
         let w = margin(v.width);
         (w, margin((w * mh).div_ceil(mw)))
     };
-    (box_w, box_h)
+    (box_w, box_h, false)
+}
+
+/// The smallest size of `photo`'s shape that covers `video`: the video shows the photo's whole width or height.
+/// LightCraft renders exactly this size (`RenderRequest::exact_size`), so it needs no margin: the 8 px + 0.5 %
+/// there were cut off every film's edges, 0.7 % of the picture at 4K and 1.7 % at 640 px. A photo of the
+/// video's shape, as far as its measured size (rounded to pixels) tells, gets the video's size.
+fn covering_box(video: (usize, usize), photo: (usize, usize)) -> (usize, usize) {
+    let ((w, h), (mw, mh)) = (video, photo);
+    let wide = (h * mw).div_ceil(mh.max(1));
+    let high = (w * mh).div_ceil(mw.max(1));
+    // one pixel of the measured size, in the video's
+    let (step_w, step_h) = (h.div_ceil(mh.max(1)) + 1, w.div_ceil(mw.max(1)) + 1);
+    (
+        if wide <= w + step_w { w } else { wide },
+        if high <= h + step_h { h } else { high },
+    )
 }
 
 /// The sky the night sky work takes (none asked for: `None`): looked for in the first frame as the
@@ -1819,9 +1841,9 @@ fn sky_in_frame(
     let n = seq.len();
     let v = args.video;
     let (mw, mh) = measured_size;
-    let (box_w, box_h) = work_box(args, mw, mh, false);
+    let (box_w, box_h, exact) = work_box(args, mw, mh, false);
     let settings = plan.settings(i, offsets.get(i).copied().unwrap_or(0.0));
-    let job = seq
+    let mut job = seq
         .render_job(
             i,
             settings,
@@ -1830,6 +1852,7 @@ fn sky_in_frame(
             Output::Display16(lapsewerk_develop::OutputSpace::Srgb),
         )
         .ok()?;
+    job.request.exact_size = exact;
     let (rgb, w, h) = frame_of(job.run().rendered, None).ok()?;
     if w < v.width || h < v.height {
         return None;
@@ -2123,6 +2146,20 @@ fn project_render(folder: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The film shows the photo's whole width or height: a photo of the video's shape is rendered at the video's
+    /// size, another covers it on both sides with one of them equal.
+    #[test]
+    fn a_render_covers_the_video_without_a_margin() {
+        let video = (3840, 2160);
+        assert_eq!(super::covering_box((960, 640), (512, 341)), (960, 640));
+        assert_eq!(super::covering_box((640, 960), (341, 512)), (640, 960));
+        for photo in [(512, 341), (341, 512), (512, 288), (512, 220), (512, 512)] {
+            let (w, h) = super::covering_box(video, photo);
+            assert!(w >= video.0 && h >= video.1, "{photo:?}: {w}×{h}");
+            assert!(w == video.0 || h == video.1, "{photo:?}: {w}×{h}");
+        }
+    }
+
     use super::*;
     use crate::stage::RepairParams;
 

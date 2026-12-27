@@ -39,6 +39,11 @@ pub use lightcraft_engine::pipeline::{DeepSamples, OutputSpace, Rendered};
 /// Luminance weights of linear Rec. 2020, the space [`Sequence::render_job`] renders measuring jobs in.
 pub const REC2020_LUMINANCE: [f32; 3] = [0.2627, 0.6780, 0.0593];
 
+/// The LightCraft process that develops settings naming none: another raw editor's keyframes and frames without
+/// a sidecar. Not simply the newest: from V30 Dehaze is gentler and from V31 Blacks works in even steps, and
+/// each moved one of the compared series further from its finished pictures (see `docs/lightcraft.md`).
+const PROCESS: lightcraft_engine::develop::ProcessVersion = lightcraft_engine::develop::ProcessVersion(28);
+
 /// The attribute that marks an automatic keyframe in its sidecar ([`Sequence::automatic_mark`]).
 const AUTOMATIC_ATTR: &str = "lapsewerk:Automatic";
 
@@ -808,6 +813,16 @@ impl Sequence {
             .is_some_and(camera_profile::ProfileLook::black_and_white)
     }
 
+    /// The exposure (stops) added under the chosen camera profile when the keyframes were edited in another raw
+    /// editor: the camera's own offset, where the profile brings a tone curve
+    /// ([`camera_profile::own_curve_exposure`]).
+    #[must_use]
+    pub fn profile_exposure(&self) -> Option<f64> {
+        let (_, p) = self.camera_profile.as_ref()?;
+        let (make, model) = self.camera();
+        camera_profile::own_curve_exposure(p.own_tone, &make, &model)
+    }
+
     /// How much further the last plan's renders lift the deepest shadows ([`DEEP_SHADOWS`], stops at full
     /// positive Shadows): `Some` when its keyframes were edited in another raw editor.
     #[must_use]
@@ -950,6 +965,15 @@ impl Sequence {
             }
         }
         d.wb.mode = WbMode::Custom;
+        // Settings LightCraft did not write name no process: LightCraft would give them its newest.
+        if d.process > PROCESS
+            && !self
+                .sidecar(frame)
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .is_some_and(|t| t.contains("lc:settings"))
+        {
+            d.process = PROCESS;
+        }
         Ok(d)
     }
 
@@ -1739,6 +1763,10 @@ impl Sequence {
         }
         // Negative Shadows from another raw editor reach less deep there (`NEGATIVE_SHADOWS`).
         let elsewhere = self.edited_elsewhere.load(std::sync::atomic::Ordering::Relaxed);
+        // A camera profile with a tone curve of its own counts on the camera's exposure offset.
+        if elsewhere && let Some(ev) = self.profile_exposure() {
+            settings.light.exposure += ev;
+        }
         if elsewhere && settings.light.shadows < 0.0 {
             settings.light.shadows *= NEGATIVE_SHADOWS;
         }
@@ -3714,6 +3742,7 @@ mod tests {
         ]);
         let file = paths[0].with_file_name("mine.dcp");
         let bytes = write_dcp(&DcpProfile {
+            default_black_render: 0,
             name: "Mine".into(),
             camera_model: "Testmaker TM-1".into(),
             color: lightcraft_raw::ColorData {
@@ -3757,6 +3786,7 @@ mod tests {
         std::fs::write(
             &other,
             write_dcp(&DcpProfile {
+                default_black_render: 0,
                 name: "Other".into(),
                 camera_model: "Testmaker TM-1".into(),
                 color: lightcraft_raw::ColorData {
@@ -3784,6 +3814,7 @@ mod tests {
             [0.0557, -0.2040, 1.0570],
         ]);
         let profile = |m| DcpProfile {
+            default_black_render: 0,
             name: "Mine".into(),
             camera_model: "Testmaker TM-1".into(),
             color: lightcraft_raw::ColorData {
@@ -4995,6 +5026,26 @@ mod tests {
             }
         );
         assert!(err.to_string().contains("the same file as"));
+        let _ = std::fs::remove_dir_all(paths[0].parent().unwrap());
+    }
+
+    #[test]
+    fn only_lightcraft_settings_bring_their_own_process() {
+        let paths = frames("process", 3);
+        std::fs::write(
+            paths[1].with_extension("xmp"),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:ProcessVersion="15.4" crs:Dehaze="+20" crs:Blacks2012="-20" crs:HasSettings="True"/></rdf:RDF></x:xmpmeta>"#,
+        )
+        .unwrap();
+        let mut seq = Sequence::open(&paths).unwrap();
+        assert_eq!(seq.settings(0).unwrap().process, PROCESS, "no sidecar");
+        assert_eq!(seq.settings(1).unwrap().process, PROCESS, "another editor's");
+        assert_eq!(seq.settings(1).unwrap().effects.dehaze, 20.0);
+        let newest = DevelopSettings::default();
+        assert!(newest.process > PROCESS);
+        seq.save_keyframe(2, newest.clone()).unwrap();
+        let seq = Sequence::open(&paths).unwrap();
+        assert_eq!(seq.settings(2).unwrap().process, newest.process, "LightCraft's");
         let _ = std::fs::remove_dir_all(paths[0].parent().unwrap());
     }
 

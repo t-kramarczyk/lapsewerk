@@ -411,8 +411,13 @@ fn words_differ_text(had: &str, words: &str) -> Option<String> {
     keys.sort();
     keys.dedup();
     let none = String::from("none");
+    // Another program writes another fingerprint for an untouched keyframe: only the program is said then.
+    let other_program = matches!((there.get("program"), here.get("program")), (Some(a), Some(b)) if a != b);
     let differ: Vec<String> = keys
         .into_iter()
+        .filter(|k| {
+            !(other_program && k.starts_with("keyframe ") && there.contains_key(*k) && here.contains_key(*k))
+        })
         .filter_map(|k| {
             // A setting an earlier version did not write down: its frames' fingerprint differs all
             // the same, so it is said as what it is rather than left to a vaguer refusal later.
@@ -3775,6 +3780,15 @@ mod tests {
         assert_eq!(
             why,
             "keep light: there 0.3, here 0.5; keyframe 12 edited since (in the app, LightCraft or by hand); keyframe 30 added since"
+        );
+        // Another version's fingerprints are not comparable: no keyframe is said to be edited.
+        assert_eq!(
+            words_differ_text(
+                "program: Lapsewerk 0.4.4\nkeyframe 1: aaa\nkeyframe 12: bbb\n",
+                "program: Lapsewerk 0.4.5\nkeyframe 1: xxx\nkeyframe 12: yyy\nkeyframe 30: zzz",
+            )
+            .unwrap(),
+            "keyframe 30 added since; program: there Lapsewerk 0.4.4, here Lapsewerk 0.4.5"
         );
         assert!(
             other_format(FrameFormat::Tiff, FrameFormat::Dpx)

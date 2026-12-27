@@ -1,8 +1,8 @@
 # LightCraft integration
 
 Lapsewerk develops frames with [LightCraft](https://github.com/storytold/lightcraft) (MIT OR Apache-2.0),
-used as a git dependency pinned to one commit of [`t-kramarczyk/lightcraft-lapsewerk`](https://github.com/t-kramarczyk/lightcraft-lapsewerk) (`a15e240`:
-upstream `db37923ad` of 21.12.2026 plus additive patches, see its `LAPSEWERK.md`). Cargo fetches it with the git CLI (`.cargo/config.toml`).
+used as a git dependency pinned to one commit of [`t-kramarczyk/lightcraft-lapsewerk`](https://github.com/t-kramarczyk/lightcraft-lapsewerk) (`dfc75ea`:
+upstream `b96ad15ef` of 27.12.2026 plus additive patches, see its `LAPSEWERK.md`). Cargo fetches it with the git CLI (`.cargo/config.toml`).
 
 ## What is used
 
@@ -33,7 +33,12 @@ Nothing is written by these calls: no LightCraft library, no sidecars.
 Some numbers come neither from a specification nor from a measurement of a camera. They were fitted so that Lapsewerk comes close to
 finished pictures of our own series that had been developed in another raw editor with the same sidecars: the exposure offsets
 of Sony bodies (`CAMERA_EV` in LightCraft, since 0.4.1), `DEEP_SHADOWS` (since 0.4.2; 1.6 stops from 0.4.4) and
-`NEGATIVE_SHADOWS` (from 0.4.4). The layout of a profile XMP's look table (since 0.4.2) was worked out from installed profile files,
+`NEGATIVE_SHADOWS` (from 0.4.4), and `OWN_CURVE_SHARE` (from 0.4.5): half of a camera's `CAMERA_EV` also under a camera profile with a
+tone curve of its own, for the Sony 24 MP APS-C bodies. The offset was measured on another series; all of it came closer to the finished
+pictures of two day series (ΔE 5.2 → 4.0, 10.7 → 8.4, half: 4.2 and 9.5) but flickered 9 % more in colour, half 4 %. Not for the ILCE-7M4 (15 % more).
+Tried for 0.4.5 and left out: less or no `DEEP_SHADOWS` (0.8, 0) and weaker Shadows (0.7, 0.85). Their gain rested on one night series; without it the
+development series came out worse, and the series held back were unchanged (7.70 → 7.68). Weaker Highlights, Blacks ×1.5 or 0, no
+Whites, Contrast, Clarity, Dehaze, Vibrance or Saturation: no gain on average, or a single series only. The layout of a profile XMP's look table (since 0.4.2) was worked out from installed profile files,
 not from a published description; Lapsewerk ships none of them and reads the user's own at run time. Details, and what was not kept
 apart while doing so, are in LightCraft's `LAPSEWERK.md` ("where the tuned numbers and the look-table format come from").
 
@@ -51,10 +56,16 @@ apart while doing so, are in LightCraft's `LAPSEWERK.md` ("where the tuned numbe
   4728 K / +7 against 5262 K / +16 through its standard DCP), so `Sequence::settings` reads it from the file itself
   (`lightcraft_raw::probe_info`, `DcpProfile::applied_to`, `color::as_shot_white_of`, once a frame) before it
   makes "as shot" explicit.
-- **Process versions.** New settings take LightCraft's latest process (V10 since the 2026-11 update; 0.1.0 rendered
-  with V2). Settings saved with LightCraft's full JSON keep theirs; `crs:` keyframes and frames without a sidecar
-  take the latest. `Sequence::plan_of` puts every keyframe on the newest process among them (`one_process`), so a
+- **Process versions.** Settings saved with LightCraft's full JSON keep theirs. `crs:` keyframes and frames without a sidecar
+  develop with a fixed one, V28 (`PROCESS` in `crates/develop`), not with LightCraft's newest (V37). Until 0.4.4 the newest was V28.
+  Measured on the 16 compared series (mean ΔE to the finished pictures; V28 7.46, before the update 7.45): V30 (gentler Dehaze) 7.35, but one
+  night series 0.44 further away than with 0.4.4; V31 (even Blacks steps) alone 7.50, one series 0.60 further away; both together 7.28,
+  one series 0.47 further away and the day series worse (6.91 → 7.54). At most 0.3 per series is allowed. V37 changes nothing without a mask
+  with Moiré or positive Noise. Raising `PROCESS` needs these measurements again. `Sequence::plan_of` puts every keyframe on the newest process among them (`one_process`), so a
   sequence never switches its rendering at a keyframe.
+- **Measuring look.** The measuring pass renders with the camera look, fitted per file to its embedded JPEG. Since the update of 27.12.2026
+  LightCraft refuses a fit whose colour channels cancel strongly (upstream #6584); in one series before sunrise that changes the measured
+  brightness and tonal range of some frames by up to 0.13 stops, and with it Highlights (ΔE 9.5 → 9.6). All other series: rounding only.
 - **Updating the pin.** Read LightCraft's changes since the pinned commit (develop model, `process` versions,
   render API), update `rev`, run `cargo test` and the analysis on the reference sequence, compare the CSV.
 - **Video colour.** Frames are rendered as 16-bit sRGB (gamut-mapped by LightCraft) and written unchanged,

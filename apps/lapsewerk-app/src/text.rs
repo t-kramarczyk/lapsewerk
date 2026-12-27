@@ -165,6 +165,7 @@ pub struct Texts {
     pub colours_changed: &'static str,
     /// A sky mask while the camera moves: look at it.
     pub sky_mask_moving: &'static str,
+    pub sky_mask_parts: &'static str,
     pub sidecar_kept: &'static str,
     /// A keyframe (`{frame}`) holding settings (`{names}`) a newer LightCraft wrote.
     pub sidecar_unknown: &'static str,
@@ -196,6 +197,8 @@ pub struct Texts {
     /// The finished card's title once "Check delivery" found frames changed or missing.
     pub export_done_damaged: &'static str,
     /// Made with other settings, said with what differs below it (no list of guesses).
+    /// Begun by another Lapsewerk version: finish it there, or in a new folder here.
+    pub target_other_version: &'static str,
     pub target_other_short: &'static str,
     pub target_name_clash: &'static str,
     pub name_clash_tip: &'static str,
@@ -837,7 +840,8 @@ pub static DE: Texts = Texts {
     sidecar_unreadable: "Die XMP-Datei von Bild {frames} enthält keine Einstellungen, die Lapsewerk lesen kann (beschädigt oder ohne Bearbeitung). Das Bild zählt nicht als Keyframe und wird aus den Nachbar-Keyframes übergeblendet. Die Datei bleibt, wie sie ist.",
     sidecar_white_balance: "Bild {frame}: Der Weißabgleich in der XMP-Datei ist unbrauchbar ({values}). Lapsewerk nimmt den der Kamera; „Farbflackern glätten“ (Schritt 4) gleicht ihn an die Nachbarbilder an.",
     colours_changed: "Dieses Projekt stammt aus einer älteren Lapsewerk-Version. Seit Version 0.4.4 sehen Keyframes aus einem anderen Raw-Programm etwas anders aus: Farben und Tiefen liegen näher an dessen Bild. Bitte die Vorschau ansehen. Eine laufende Lieferung am besten mit 0.4.3 fertigstellen.",
-    sky_mask_moving: "Himmelmaske bei bewegter Kamera: Bitte den Himmel in der Vorschau ansehen. Hat die Maske Flecken oder springt sie, in Schritt 3 stattdessen einen Verlauf nehmen.",
+    sky_mask_moving: "Himmelmaske bei bewegter Kamera: In den Fotos {photos} sucht Lapsewerk den Himmel in jedem Bild einzeln. Geh sie bitte alle Bild für Bild durch, nicht nur das erste. Hat die Maske Flecken oder springt sie, in Schritt 3 stattdessen einen Verlauf nehmen.",
+    sky_mask_parts: "Abschnitte",
     project_damaged: "Die Projektdatei (lapsewerk.json) war beschädigt: sie liegt als lapsewerk.json.damaged daneben, die Einstellungen beginnen neu. Keyframes und Fotos sind unverändert.",
     project_newer: "Die Projektdatei (lapsewerk.json) stammt von einer neueren Lapsewerk-Version oder ist nicht lesbar: sie bleibt, wie sie ist, und Einstellungen werden nicht hineingeschrieben.",
     frames_done_question: "Diese Bildfolge ist dort schon fertig, mit denselben Einstellungen. Trotzdem neu erstellen?",
@@ -862,6 +866,7 @@ pub static DE: Texts = Texts {
     target_renamed: "Hier liegen Lapsewerk-Bilder namens {other}_… (Ordner umbenannt?): als Bildname „{other}“ eintragen (oder den Ordner wieder so nennen), um fortzusetzen; zum Ersetzen diese Bilder erst hinausschieben; oder einen anderen Ordner wählen.",
     export_done_damaged: "Gespeichert, aber nicht mehr ganz wie geschrieben",
     target_damaged_stopped: "Dort liegt ein abgebrochener Export dieser Bildfolge; davon {bad} ({names}): „Fortsetzen“ macht sie neu und rechnet dann den Rest.",
+    target_other_version: "Eine andere Lapsewerk-Version hat diese Bildfolge angefangen. Am besten stellst du sie mit jener Version fertig oder nimmst hier einen neuen Ordner. „Bilder erstellen“ ersetzt die Bilder dort.",
     target_other_short: "Dort liegen {n} Bilder mit anderen Einstellungen: sie werden ersetzt.",
     name_clash_tip: "Im Ordner liegen Bilder mit einem anderen Namen (siehe oben).",
     name_clash_footer: "Im Ordner liegen Bilder namens „{there}“, nicht „{here}“: unter „Erweitert“ den Namen angleichen oder einen anderen Ordner wählen.",
@@ -1509,7 +1514,8 @@ pub static EN: Texts = Texts {
     sidecar_unreadable: "The XMP file of frame {frames} holds no settings Lapsewerk can read (damaged, or without edits). The frame does not count as a keyframe and is blended from the keyframes beside it. The file stays as it is.",
     sidecar_white_balance: "Frame {frame}: the white balance in the XMP file is unusable ({values}). Lapsewerk takes the camera's; the colour flicker smoothing (step 4) evens it with the neighbouring frames.",
     colours_changed: "This project comes from an earlier Lapsewerk. Since version 0.4.4, keyframes from another raw editor look a little different: colours and shadows are closer to that editor's picture. Please check the preview. A delivery under way is best finished with 0.4.3.",
-    sky_mask_moving: "A sky mask with a moving camera: please look at the sky in the preview. If the mask has patches or jumps, use a gradient in step 3 instead.",
+    sky_mask_moving: "A sky mask with a moving camera: in photos {photos}, Lapsewerk finds the sky in each photo alone. Please go through all of them frame by frame, not just the first. If the mask has patches or jumps, use a gradient in step 3 instead.",
+    sky_mask_parts: "parts",
     project_damaged: "The project file (lapsewerk.json) was damaged: it is kept beside as lapsewerk.json.damaged and the settings start anew. Keyframes and photos are unchanged.",
     project_newer: "The project file (lapsewerk.json) is from a newer Lapsewerk or can't be read: it is left as it is and settings are not written into it.",
     frames_done_question: "This sequence is finished there already, with the same settings. Make it anew all the same?",
@@ -1534,6 +1540,7 @@ pub static EN: Texts = Texts {
     target_renamed: "Lapsewerk frames named {other}_… are here (the folder renamed?): enter \"{other}\" as the frames' name (or name the folder so again) to go on; to replace them, move them out first; or choose another folder.",
     export_done_damaged: "Saved, but no longer quite as written",
     target_damaged_stopped: "A stopped export of this sequence is there; of its frames, {bad} ({names}): \"Go on\" makes them again, then renders the rest.",
+    target_other_version: "Another Lapsewerk version began this sequence. Best finish it with that version, or choose a new folder here. \"Make the frames\" replaces the frames there.",
     target_other_short: "{n} frames made with other settings are there: they are replaced.",
     name_clash_tip: "The folder holds frames of another name (see above).",
     name_clash_footer: "The folder holds frames named \"{there}\", not \"{here}\": match the name under \"Advanced\" or choose another folder.",
@@ -2198,7 +2205,8 @@ pub fn differs_words(lang: Lang, why: &str) -> String {
     if lang != Lang::De {
         return why.to_owned();
     }
-    const NAMES: [(&str, &str); 18] = [
+    const NAMES: [(&str, &str); 19] = [
+        ("program", "Lapsewerk-Version"),
         ("frame name", "Name der Bilder"),
         ("size", "Größe"),
         ("frame rate", "Bildrate"),
@@ -2278,6 +2286,10 @@ pub fn differs_words(lang: Lang, why: &str) -> String {
             } else {
                 value
             };
+            // A version keeps its points ("0.4.4").
+            if key == "program" {
+                return format!("{name}: {value}");
+            }
             // Decimal commas: "1.30" is "1,30" here (a digit on both sides of the point).
             let chars: Vec<char> = value.chars().collect();
             let value: String = chars
@@ -2635,6 +2647,10 @@ mod tests {
 
     #[test]
     fn a_frame_rate_is_said_in_frames_a_second() {
+        assert_eq!(
+            differs_words(Lang::De, "program: there Lapsewerk 0.4.4, here Lapsewerk 0.4.5"),
+            "Lapsewerk-Version: dort Lapsewerk 0.4.4, hier Lapsewerk 0.4.5"
+        );
         assert_eq!(
             differs_words(Lang::De, "frame rate: there 30/1, here 30000/1001"),
             "Bildrate: dort 30 Bilder/s, hier 29,97 Bilder/s"

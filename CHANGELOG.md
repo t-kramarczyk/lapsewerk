@@ -1,5 +1,27 @@
 # Änderungen
 
+## 0.4.5 (27.12.2026)
+
+Der Film zeigt jetzt das ganze Foto bis an den Rand, und einige Tagserien mit Farbprofil werden heller.
+
+**Bitte vor dem Update lesen:** Der Bildausschnitt ändert sich ein wenig. Stell einen angefangenen Film deshalb am besten mit 0.4.4 fertig.
+Einen angefangenen Bilderordner aus 0.4.4 setzt 0.4.5 nicht fort, damit keine zwei Ausschnitte in einem Film landen. Willst du mit 0.4.5
+weitermachen, beginne in einem neuen Ordner neu. Die App sagt es dir jetzt in Schritt 6.
+
+- **Kein abgeschnittener Rand mehr:** Bisher fehlte im Film rundum ein schmaler Streifen des Fotos, bei 4K knapp 1 % der Bildbreite, bei kleinen
+  Filmen bis 1,7 %. Jetzt reicht der Film bis an den Fotorand; nur was für das Seitenverhältnis weg muss, fällt weg. Mit
+  Stabilisierung und bei einer Kamerafahrt mit Zoom bleibt es wie bisher, weil Lapsewerk dort Platz zum Verschieben braucht.
+- **Tagserien mit Farbprofil heller:** Bringt ein Farbprofil seine eigene Helligkeitskurve mit (zum Beispiel „Camera Standard“), kamen Keyframes aus
+  einem anderen Raw-Programm zu dunkel heraus. Für die Sony A6100, A6400, A6600 und ZV-E10 entwickelt Lapsewerk sie jetzt etwas
+  heller (eine Achtelblende). In zwei Tagserien liegt der Film damit näher am fertigen Vergleichsbild (Farbabstand ΔE gegenüber 0.4.4:
+  6,1 auf 4,2 und 10,6 auf 9,6; kleiner ist besser, ein Teil davon kommt vom neuen Rand). Die Farben schwanken von Bild zu Bild dafür um
+  etwa 4 % mehr, nach den Messwerten zu wenig, um es zu sehen. Andere Kameras und andere Profile bleiben unverändert.
+- **Schneller:** Filme mit 4K werden auf dem Testrechner (Mac) etwa doppelt so schnell fertig (0,7 statt 1,4 Sekunden je Bild, gemessen an 60 Fotos
+  mit Keyframe; ohne Keyframes ist der Gewinn kleiner). Dahinter steckt ein neuer Stand von LightCraft, das die Fotos entwickelt. Die Bilder
+  bleiben gleich; nur in einer von 16 Testserien, vor Sonnenaufgang, werden einzelne Fotos etwas dunkler.
+- **Himmelmaske bei bewegter Kamera:** Der Hinweis in Schritt 5 nennt jetzt die Fotos, in denen du den Himmel ansehen solltest, und Knöpfe führen
+  direkt dorthin. Geh den ganzen Bereich durch, er reicht etwas über die Bewegung hinaus. Im Protokoll stehen dieselben Bildnummern.
+
 ## 0.4.4 (26.12.2026)
 
 Wer seine Keyframes in einem anderen Raw-Programm bearbeitet, bekommt jetzt einen Film, der dessen Bild näher kommt, am
