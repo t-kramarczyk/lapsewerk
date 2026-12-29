@@ -5091,11 +5091,16 @@ mod tests {
         dir
     }
 
-    /// Runs the app's frames headless until it is idle (or 120 s).
+    /// Runs the app's frames headless until it is idle. A slow machine with a debug build takes
+    /// minutes here; one that never gets there is told as such, not by what is missing later.
     fn settle(app: &mut App, ctx: &egui::Context) {
         let started = Instant::now();
         let mut quiet = 0;
-        while quiet < 3 && started.elapsed().as_secs() < 120 {
+        while quiet < 3 {
+            assert!(
+                started.elapsed().as_secs() < 900,
+                "the app is not done after 15 minutes"
+            );
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -5193,7 +5198,7 @@ mod tests {
         let started = Instant::now();
         while lapsewerk_video::stale_partials(target).is_empty() {
             assert!(
-                started.elapsed().as_secs() < 60 && app.task.is_some(),
+                started.elapsed().as_secs() < 900 && app.task.is_some(),
                 "{:?}",
                 app.message.as_ref().map(|m| m.text.clone())
             );
@@ -5290,7 +5295,13 @@ mod tests {
         let job = app.queue.jobs.first().unwrap();
         assert!(job.film);
         assert_eq!(job.args.iter().filter(|a| *a == "--scene").count(), 2);
-        assert!(job.out.ends_with("Film.mov"), "{}", job.out.display());
+        // (Frames where there is no movie encoder: a folder.)
+        let film = if cfg!(target_os = "macos") {
+            "Film.mov"
+        } else {
+            "Film"
+        };
+        assert!(job.out.ends_with(film), "{}", job.out.display());
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&config);
     }
@@ -5650,7 +5661,9 @@ mod tests {
                 .any(|w| w[0] == "--series" && w[1] == "f000.jpg")
         );
         assert!(
-            p.target().ends_with(format!("{}-f000.mov", p.name)),
+            // (Without a movie encoder, as on Linux, frames are proposed: a folder, no `.mov`.)
+            p.target()
+                .ends_with(format!("{}-f000{}", p.name, if p.sequence { "" } else { ".mov" })),
             "{}",
             p.target().display()
         );
@@ -5667,7 +5680,8 @@ mod tests {
             (14, "f014.jpg")
         );
         assert!(p.finish.brightness.is_empty() && p.foreign.is_empty());
-        assert!(p.target().ends_with(format!("{}-f014.mov", p.name)));
+        let ending = if p.sequence { "" } else { ".mov" };
+        assert!(p.target().ends_with(format!("{}-f014{ending}", p.name)));
         // Opened again later, the first still has what was set for it.
         app.save_project_settings();
         app.open_folder(&dir);
