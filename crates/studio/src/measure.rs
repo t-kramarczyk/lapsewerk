@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use lapsewerk_core::deflicker::{self, ImageView, MeasureOptions, Rect};
+use lapsewerk_core::disc::Spot;
 use lapsewerk_core::regional::{self, Grid};
 use lapsewerk_core::stabilize::Thumb;
 use lapsewerk_develop::{
@@ -70,6 +71,8 @@ pub struct Pass {
     /// Each frame's mean colour as a*/b* ([`mean_colour`]), for the colour flicker; empty when not
     /// measured (a pass read back from the analysis file).
     pub colour: Vec<Option<(f64, f64)>>,
+    /// Frames whose disc is burnt out ([`Extras::disc`]).
+    pub burnt: Vec<usize>,
     pub time: Duration,
 }
 
@@ -86,6 +89,9 @@ pub struct Extras<'a> {
     pub regional: Option<&'a [Vec<f64>]>,
     /// Measure the frame's brightness only inside this area (`--reference`); tiles keep their own.
     pub reference: Option<Rect>,
+    /// Read the frames' brightness from the sun's or moon's disc there (by shares of the frame) rather
+    /// than from the whole picture.
+    pub disc: Option<&'a [Option<Spot>]>,
     /// What an earlier pass measured, and which frames to measure again (`true`); the others keep
     /// its values (a keyframe changed outside: only the frames whose development changed).
     pub kept: Option<(&'a Pass, &'a [bool])>,
@@ -105,6 +111,7 @@ pub fn keyframe_edits(
     offsets: &[f64],
     cfg: PassConfig,
     reference: Option<Rect>,
+    disc: Option<&[Option<Spot>]>,
 ) -> Result<Vec<f64>, String> {
     let n = seq.len();
     let keys: Vec<usize> = plan.keyframes().iter().copied().filter(|&k| k < n).collect();
@@ -149,8 +156,10 @@ pub fn keyframe_edits(
             .and_then(|done| done.rendered);
         let plain = rendered
             .ok()
-            .and_then(|r| measure_rendered(&r, &opts, None, None, false).ok())
-            .and_then(|m| m.0)
+            .and_then(|r| match disc {
+                Some(spots) => disc_shown(&r, spots.get(k)?.as_ref()?).map(|s| s.stops),
+                None => measure_rendered(&r, &opts, None, None, false).ok()?.0,
+            })
             .map(|v| v - offset);
         let effect = match (as_shot.get(k).copied().flatten(), plain) {
             (Some(with), Some(without)) if (with - without).is_finite() => with - without,
@@ -320,6 +329,7 @@ pub fn pass(
         roi: extras.reference,
         ..Default::default()
     };
+    let burnt = Mutex::new(Vec::new());
     let started = Instant::now();
     rep.progress(step, 0, again);
     std::thread::scope(|scope| {
@@ -365,6 +375,22 @@ pub fn pass(
                             let regional = extras.regional.and_then(|r| r.get(i)).map(Vec::as_slice);
                             measure_rendered(&r, &opts, extras.grid, regional, step == Step::Verify).map(
                                 |(v, t, p, c, ab)| {
+                                    let (v, p) = match extras.disc {
+                                        Some(spots) => {
+                                            let shown = spots
+                                                .get(i)
+                                                .copied()
+                                                .flatten()
+                                                .and_then(|s| disc_shown(&r, &s));
+                                            if shown.is_some_and(|s| s.burnt)
+                                                && let Ok(mut b) = burnt.lock()
+                                            {
+                                                b.push(i);
+                                            }
+                                            (shown.map(|s| s.stops), shown.map(|s| s.seen))
+                                        }
+                                        None => (v, p),
+                                    };
                                     if let Some(slot) = colour.get(i)
                                         && let Ok(mut slot) = slot.lock()
                                     {
@@ -458,8 +484,39 @@ pub fn pass(
             .into_iter()
             .map(|m| m.into_inner().ok().flatten())
             .collect(),
+        burnt: {
+            let mut b = burnt.into_inner().unwrap_or_default();
+            b.sort_unstable();
+            b
+        },
         time: started.elapsed(),
     })
+}
+
+/// The brightness of the disc at `spot` (by shares) in a measuring render.
+fn disc_shown(r: &Rendered, spot: &Spot) -> Option<lapsewerk_core::disc::Shown> {
+    let deep = r.deep.as_ref()?;
+    let DeepSamples::F32(data) = &deep.samples else {
+        return None;
+    };
+    let px = data.as_chunks::<3>().0;
+    let [lr, lg, lb] = REC2020_LUMINANCE;
+    let (w, h) = (deep.width, deep.height);
+    let at = Spot {
+        x: spot.x * w as f64 - 0.5,
+        y: spot.y * h as f64 - 0.5,
+        r: spot.r * w as f64,
+        covered: spot.covered,
+    };
+    lapsewerk_core::disc::shown(
+        |x, y| {
+            px.get(y * w + x)
+                .map_or(0.0, |[r, g, b]| lr * r + lg * g + lb * b)
+        },
+        w,
+        h,
+        &at,
+    )
 }
 
 /// A frame's brightness (log mean), its tiles', its perceived brightness, its share at white and its

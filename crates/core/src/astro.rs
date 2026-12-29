@@ -63,6 +63,85 @@ pub fn sky_matte(img: &Image16) -> Option<SkyMatte> {
     None
 }
 
+/// The whole frame as sky, when it shows nothing else (a camera pointed up): no horizon is found
+/// because there is none. At night, where dark land too may read as sky, only with stars down to the
+/// bottom. `None` when there may be land.
+#[must_use]
+pub fn all_sky(img: &Image16) -> Option<SkyMatte> {
+    let table = decode_table();
+    let rgb: Vec<f32> = img.data.iter().map(|v| decode(&table, *v)).collect();
+    let (w, h) = (img.width, img.height);
+    let whole = [1usize, 2, 4, 8].into_iter().any(|k| {
+        let (bw, bh) = (w / k, h / k);
+        if bw < 16 || bh < 16 {
+            return false;
+        }
+        let small = if k == 1 {
+            rgb.clone()
+        } else {
+            box_down(&rgb, w, h, k)
+        };
+        crate::skymask::find_sky(&small, bw, bh, w, h).is_some_and(|m| m.coverage() > 0.97)
+    });
+    if !whole {
+        return None;
+    }
+    let luma = |x: usize, y: usize| -> f32 {
+        let i = (y * w + x) * 3;
+        img.data
+            .get(i..i + 3)
+            .map_or(0.0, |p| p.iter().map(|v| f32::from(*v)).sum::<f32>() / 196_605.0)
+    };
+    // How far each looked at pixel stands over those around it: stars do, far over the noise.
+    let over = |x: usize, y: usize| -> f32 {
+        let ring = [
+            luma(x - 4, y),
+            luma(x + 4, y),
+            luma(x, y - 4),
+            luma(x, y + 4),
+            luma(x - 3, y - 3),
+            luma(x + 3, y + 3),
+        ];
+        luma(x, y) - ring.iter().fold(0.0f32, |a, v| a.max(*v))
+    };
+    let mut level: Vec<f32> = Vec::new();
+    let mut jitter: Vec<f32> = Vec::new();
+    for y in (4..h.saturating_sub(4)).step_by(7) {
+        for x in (4..w.saturating_sub(4)).step_by(7) {
+            level.push(luma(x, y));
+            jitter.push((luma(x, y) - luma(x + 4, y)).abs());
+        }
+    }
+    let middle = |v: &mut Vec<f32>| {
+        v.sort_by(f32::total_cmp);
+        v.get(v.len() / 2).copied().unwrap_or(0.0)
+    };
+    // By day land is told from the sky without stars.
+    if middle(&mut level) < 0.34 {
+        let least = (5.0 * middle(&mut jitter)).max(0.04);
+        // Stars in each of four bands, from the top.
+        let mut stars = [0usize; 4];
+        for y in 4..h.saturating_sub(4) {
+            for x in 4..w.saturating_sub(4) {
+                if over(x, y) > least
+                    && let Some(s) = stars.get_mut(y * 4 / h)
+                {
+                    *s += 1;
+                }
+            }
+        }
+        let [a, b, c, low] = stars;
+        if low < 15 || low * 12 < a + b + c {
+            return None;
+        }
+    }
+    Some(SkyMatte {
+        width: w,
+        height: h,
+        data: vec![255; w * h],
+    })
+}
+
 /// `rgb` (3 floats a pixel, `w × h`) averaged over blocks of `k × k` pixels.
 fn box_down(rgb: &[f32], w: usize, h: usize, k: usize) -> Vec<f32> {
     let (bw, bh) = (w / k, h / k);

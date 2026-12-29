@@ -3,7 +3,7 @@
 //! beside the app) with the settings frozen when it was queued, so later edits do not change it,
 //! and a stopped app or a crash in one render leaves the others alone.
 
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,9 +16,159 @@ pub struct Job {
     pub folder: PathBuf,
     /// Where it goes (movie or folder of frames).
     pub out: PathBuf,
+    /// `lapsewerk render` arguments after the folder; of a film, all of `lapsewerk film`'s.
+    pub args: Vec<String>,
+    /// A film of several series.
+    pub film: bool,
+    pub state: State,
+    /// What its render said worth telling ([`crate::text::export_note`]): which series of a film (empty for
+    /// a single one), and the line.
+    pub notes: Vec<(String, String)>,
+}
+
+/// A series in the film being put together, with its settings as they were when it was added.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FilmScene {
+    pub name: String,
+    pub folder: PathBuf,
     /// `lapsewerk render` arguments after the folder.
     pub args: Vec<String>,
-    pub state: State,
+    /// How long it is by itself.
+    pub seconds: f64,
+}
+
+/// The film being put together from several series.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FilmPlan {
+    pub scenes: Vec<FilmScene>,
+    /// Seconds of a soft transition between two series; 0: a hard cut.
+    pub transition: f32,
+    pub fade_in: f32,
+    pub fade_out: f32,
+    /// Where it goes: the first series' export folder.
+    pub folder: PathBuf,
+    /// Its file (without `.mov`) or, for frames, its folder.
+    pub name: String,
+    pub sequence: bool,
+}
+
+impl Default for FilmPlan {
+    fn default() -> Self {
+        Self {
+            scenes: Vec::new(),
+            transition: 1.0,
+            fade_in: 0.0,
+            fade_out: 2.0,
+            folder: PathBuf::new(),
+            name: "Film".to_owned(),
+            sequence: false,
+        }
+    }
+}
+
+impl FilmPlan {
+    /// The movie, or the folder of its frames.
+    #[must_use]
+    pub fn out(&self) -> PathBuf {
+        // A name, not a path: nothing that leads elsewhere.
+        let name: String = self
+            .name
+            .trim()
+            .chars()
+            .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control())
+            .collect();
+        let name = name.trim_start_matches('.');
+        let name = if name.is_empty() { "Film" } else { name };
+        self.folder.join(if self.sequence {
+            name.to_owned()
+        } else {
+            format!("{}.mov", name.strip_suffix(".mov").unwrap_or(name))
+        })
+    }
+
+    /// Its length in seconds: the series, less what the transitions overlap.
+    #[must_use]
+    pub fn seconds(&self) -> f64 {
+        let half = |s: Option<&FilmScene>| s.map_or(0.0, |s| s.seconds / 2.0);
+        let overlap: f64 = (1..self.scenes.len())
+            .map(|i| {
+                f64::from(self.transition)
+                    .min(half(self.scenes.get(i)))
+                    .min(half(self.scenes.get(i - 1)))
+            })
+            .sum();
+        (self.scenes.iter().map(|s| s.seconds).sum::<f64>() - overlap).max(0.0)
+    }
+
+    /// `lapsewerk film`'s arguments.
+    #[must_use]
+    pub fn args(&self) -> Vec<String> {
+        let mut a = vec!["--out".to_owned(), self.out().to_string_lossy().into_owned()];
+        for (name, v) in [
+            ("--transition", self.transition),
+            ("--fade-in", self.fade_in),
+            ("--fade-out", self.fade_out),
+        ] {
+            if v > 0.0 {
+                a.push(name.to_owned());
+                a.push(format!("{v:.1}"));
+            }
+        }
+        for s in &self.scenes {
+            a.push("--scene".to_owned());
+            a.push(s.folder.to_string_lossy().into_owned());
+            a.extend(s.args.iter().cloned());
+        }
+        a
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "scenes": self.scenes.iter().map(|s| serde_json::json!({
+                "name": s.name, "folder": s.folder.to_string_lossy(), "args": s.args, "seconds": s.seconds,
+            })).collect::<Vec<_>>(),
+            "transition": self.transition, "fadeIn": self.fade_in, "fadeOut": self.fade_out,
+            "folder": self.folder.to_string_lossy(), "name": self.name, "sequence": self.sequence,
+        })
+    }
+
+    fn from_json(v: &serde_json::Value) -> Option<Self> {
+        let secs = |k: &str| {
+            v.get(k)
+                .and_then(serde_json::Value::as_f64)
+                .map_or(0.0, |s| (s as f32).clamp(0.0, 10.0))
+        };
+        let text = |v: &serde_json::Value, k: &str| v.get(k)?.as_str().map(str::to_owned);
+        let scenes = v
+            .get("scenes")?
+            .as_array()?
+            .iter()
+            .take(100)
+            .filter_map(|s| {
+                let args = s
+                    .get("args")?
+                    .as_array()?
+                    .iter()
+                    .map(|a| a.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<String>>>()?;
+                Some(FilmScene {
+                    name: text(s, "name")?,
+                    folder: PathBuf::from(text(s, "folder")?),
+                    args,
+                    seconds: s.get("seconds").and_then(serde_json::Value::as_f64)?.max(0.0),
+                })
+            })
+            .collect();
+        Some(Self {
+            scenes,
+            transition: secs("transition"),
+            fade_in: secs("fadeIn"),
+            fade_out: secs("fadeOut"),
+            folder: PathBuf::from(text(v, "folder")?),
+            name: text(v, "name")?,
+            sequence: v.get("sequence")?.as_bool()?,
+        })
+    }
 }
 
 /// Where a job stands.
@@ -38,6 +188,8 @@ pub enum State {
 #[derive(Default)]
 struct Shared {
     step: String,
+    /// Which series of a film it is at ("2/3"); empty for a single one.
+    series: String,
     fraction: f32,
     /// Done and all of the current step (frames).
     counts: (usize, usize),
@@ -47,14 +199,16 @@ struct Shared {
     recent: std::collections::VecDeque<(std::time::Instant, usize)>,
     /// The last error line.
     error: Option<String>,
+    /// See [`Job::notes`].
+    notes: Vec<(String, String)>,
 }
 
 struct Running {
     index: usize,
     child: Child,
     shared: Arc<Mutex<Shared>>,
-    /// The thread reading the render's output (done once the output ends).
-    reader: Option<std::thread::JoinHandle<()>>,
+    /// The threads reading the render's output (done once the output ends).
+    readers: Vec<std::thread::JoinHandle<()>>,
     stop_asked: bool,
 }
 
@@ -62,6 +216,8 @@ struct Running {
 #[derive(Default)]
 pub struct Queue {
     pub jobs: Vec<Job>,
+    /// The film being put together from several series.
+    pub film: FilmPlan,
     running: Option<Running>,
     /// A job that found its folder held by another render: tried again from this time on.
     later: Option<(usize, std::time::Instant)>,
@@ -122,7 +278,24 @@ impl Queue {
             folder,
             out,
             args,
+            film: false,
             state: State::Waiting,
+            notes: Vec::new(),
+        });
+    }
+
+    /// Lines up the film put together; its list is empty again then.
+    pub fn add_film(&mut self) {
+        let plan = std::mem::take(&mut self.film);
+        let Some(first) = plan.scenes.first() else { return };
+        self.jobs.push(Job {
+            name: plan.name.trim().to_owned(),
+            folder: first.folder.clone(),
+            out: plan.out(),
+            args: plan.args(),
+            film: true,
+            state: State::Waiting,
+            notes: Vec::new(),
         });
     }
 
@@ -183,11 +356,15 @@ impl Queue {
                     "folder": j.folder.to_string_lossy(),
                     "out": j.out.to_string_lossy(),
                     "args": j.args,
+                    "film": j.film,
                     "state": state,
                 }))
             })
             .collect();
-        serde_json::json!({ "jobs": jobs })
+        if self.film.scenes.is_empty() {
+            return serde_json::json!({ "jobs": jobs });
+        }
+        serde_json::json!({ "jobs": jobs, "film": self.film.to_json() })
     }
 
     /// Writes the jobs not done to `dir` when they changed since the last time (atomically;
@@ -256,7 +433,7 @@ impl Queue {
                             .collect::<Option<Vec<String>>>()?;
                         let state = text_of(j, "state")?;
                         // Sensible sizes only (a name, a command line).
-                        if args.len() > 400 || args.iter().any(|a| a.len() > 8192) {
+                        if args.len() > 6000 || args.iter().any(|a| a.len() > 8192) {
                             return None;
                         }
                         let name: String = text_of(j, "name")?.chars().take(200).collect();
@@ -265,17 +442,23 @@ impl Queue {
                             folder: PathBuf::from(text_of(j, "folder")?),
                             out: PathBuf::from(text_of(j, "out")?),
                             args,
+                            film: j
+                                .get("film")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false),
                             state: match state.as_str() {
                                 "paused" => State::Paused,
                                 "stopped" => State::Stopped,
                                 s => State::Failed(s.strip_prefix("failed:").unwrap_or(s).to_owned()),
                             },
+                            notes: Vec::new(),
                         })
                     })
                     .take(100)
                     .collect()
             })
             .unwrap_or_default();
+        q.film = v.get("film").and_then(FilmPlan::from_json).unwrap_or_default();
         // Some jobs unreadable: the file is copied aside before the queue is saved without them
         // (said as a damaged queue), not lost unseen.
         if q.jobs.len() < listed {
@@ -347,8 +530,13 @@ impl Queue {
             return;
         }
         j.args.retain(|a| a != "--resume" && a != "--overwrite");
-        j.args
-            .push(if replace { "--overwrite" } else { "--resume" }.into());
+        if j.film {
+            // The film's own options come before its first series; it is always made in one go.
+            j.args.insert(0, "--overwrite".into());
+        } else {
+            j.args
+                .push(if replace { "--overwrite" } else { "--resume" }.into());
+        }
         j.state = State::Waiting;
     }
 
@@ -387,19 +575,20 @@ impl Queue {
             let ended = r.child.try_wait();
             // Ended: its last lines are read before they are looked at (waited for briefly: a
             // process it started may hold the output open, and the app must not hang on it).
-            if matches!(ended, Ok(Some(_)) | Err(_))
-                && let Some(h) = r.reader.take()
-            {
+            if matches!(ended, Ok(Some(_)) | Err(_)) {
                 let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
-                while !h.is_finished() && std::time::Instant::now() < until {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                if h.is_finished() {
-                    let _ = h.join();
+                for h in r.readers.drain(..) {
+                    while !h.is_finished() && std::time::Instant::now() < until {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    if h.is_finished() {
+                        let _ = h.join();
+                    }
                 }
             }
             let shared = r.shared.lock().unwrap_or_else(PoisonError::into_inner);
             let (step, fraction, error) = (shared.step.clone(), shared.fraction, shared.error.clone());
+            let notes = shared.notes.clone();
             drop(shared);
             let index = r.index;
             match ended {
@@ -412,6 +601,7 @@ impl Queue {
                     let stopped = r.stop_asked;
                     self.running = None;
                     if let Some(j) = self.jobs.get_mut(index) {
+                        j.notes = notes;
                         // Its folder held by another render (a terminal, another computer):
                         // waits and tries again in a minute, rather than failing.
                         let held = error.as_deref().is_some_and(|e| e.contains("another render"));
@@ -446,7 +636,7 @@ impl Queue {
                             // After the wait, the other render's frames are gone on with rather
                             // than all made again (the same render, finished there, is then
                             // only checked): `--resume` in place of `--overwrite`.
-                            if let Some(at) = j.args.iter().position(|a| a == "--overwrite") {
+                            if let Some(at) = j.args.iter().position(|a| a == "--overwrite" && !j.film) {
                                 self.resumed = Some((index, j.args.clone()));
                                 if let Some(a) = j.args.get_mut(at) {
                                     "--resume".clone_into(a);
@@ -495,13 +685,17 @@ impl Queue {
             job.state = State::Failed("the command line (lapsewerk) is not beside the app".into());
             return;
         };
-        let spawned = Command::new(cli)
-            .arg("render")
-            .arg(&job.folder)
+        let mut command = Command::new(cli);
+        if job.film {
+            command.arg("film");
+        } else {
+            command.arg("render").arg(&job.folder);
+        }
+        let spawned = command
             .args(&job.args)
             .env("LAPSEWERK_PROGRESS_LINES", "1")
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn();
         let mut child = match spawned {
@@ -512,16 +706,22 @@ impl Queue {
             }
         };
         let shared = Arc::new(Mutex::new(Shared::default()));
-        let reader = child.stderr.take().map(|err| {
+        let mut readers = Vec::new();
+        if let Some(err) = child.stderr.take() {
             let s = shared.clone();
-            std::thread::spawn(move || read_progress(err, &s))
-        });
+            readers.push(std::thread::spawn(move || read_progress(err, &s)));
+        }
+        if let Some(out) = child.stdout.take() {
+            let s = shared.clone();
+            readers.push(std::thread::spawn(move || read_notes(out, &s)));
+        }
+        job.notes.clear();
         job.state = State::Running(String::new(), 0.0);
         self.running = Some(Running {
             index,
             child,
             shared,
-            reader,
+            readers,
             stop_asked: false,
         });
     }
@@ -545,6 +745,32 @@ impl Drop for Queue {
     }
 }
 
+/// Reads what the command line says (all of it, so it never waits for a reader), and keeps what is worth
+/// telling.
+fn read_notes(out: impl std::io::Read, shared: &Mutex<Shared>) {
+    let mut series = String::new();
+    let mut out = BufReader::new(out);
+    let mut line = Vec::new();
+    // Bounded lines: a runaway output cannot fill the memory.
+    while matches!(out.by_ref().take(64 << 10).read_until(b'\n', &mut line), Ok(n) if n > 0) {
+        let text = String::from_utf8_lossy(&line).trim_end().to_owned();
+        line.clear();
+        // "series 2 of 3: /photos/evening"
+        if let Some(k) = text
+            .strip_prefix("series ")
+            .and_then(|r| r.split_once(" of "))
+            .and_then(|(k, _)| k.parse::<usize>().ok())
+        {
+            series = k.to_string();
+        } else if crate::text::export_note(crate::text::Lang::En, &text).is_some() {
+            let mut s = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            if s.notes.len() < 200 {
+                s.notes.push((series.clone(), text));
+            }
+        }
+    }
+}
+
 /// Reads the command line's error output: progress lines, and the last error.
 fn read_progress(err: impl std::io::Read, shared: &Mutex<Shared>) {
     // Bounded lines: a runaway output cannot fill the memory.
@@ -553,18 +779,25 @@ fn read_progress(err: impl std::io::Read, shared: &Mutex<Shared>) {
         let mut s = shared.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((step, done, total)) = parse_progress(&line) {
             let now = std::time::Instant::now();
-            if step != s.step || s.since.is_none() || done == 0 {
+            if !s.step.ends_with(&step) || s.since.is_none() || done == 0 {
                 s.since = Some(now);
                 s.recent.clear();
             }
             crate::work::note_pace(&mut s.recent, now, done);
-            s.step = step;
+            s.step = if s.series.is_empty() {
+                step
+            } else {
+                format!("{} {step}", s.series)
+            };
             s.fraction = if total > 0 {
                 done as f32 / total as f32
             } else {
                 0.0
             };
             s.counts = (done, total);
+        } else if let Some(k) = line.strip_prefix("series ") {
+            s.series = k.chars().take(12).collect();
+            s.step.clear();
         } else if let Some(e) = line.strip_prefix("lapsewerk: ")
             && !e.starts_with("rendered ")
             && !e.starts_with("measured ")
@@ -607,6 +840,54 @@ mod tests {
         );
         assert_eq!(parse_progress("lapsewerk: rendered 25/30"), None);
         assert_eq!(parse_progress("progress x"), None);
+    }
+
+    #[test]
+    fn what_a_queued_render_says_is_kept_by_series() {
+        let shared = Mutex::new(Shared::default());
+        let said = "series 1 of 2: /a\nframes:        12\nlight trails:  2 taken out, in 1 video frame(s): 4 (from 1)\nseries 2 of 2: /b\nhold disc:     stands at 50 % from the left and 50 % from the top of the video\n";
+        read_notes(said.as_bytes(), &shared);
+        let notes = shared.into_inner().unwrap().notes;
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].0 == "1" && notes[0].1.starts_with("light trails:"));
+        assert!(notes[1].0 == "2" && notes[1].1.starts_with("hold disc:"));
+    }
+
+    #[test]
+    fn a_film_is_kept_over_a_restart_and_made_with_its_series_in_order() {
+        let dir = std::env::temp_dir().join(format!("lw-queue-film-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut q = Queue::default();
+        for (name, seconds) in [("a", 10.0), ("b", 1.0)] {
+            q.film.scenes.push(FilmScene {
+                name: name.into(),
+                folder: PathBuf::from(format!("/{name}")),
+                args: vec!["--dust".into()],
+                seconds,
+            });
+        }
+        q.film.folder = PathBuf::from("/out");
+        q.film.name = "../Reise".into();
+        // At most half of the short one.
+        assert!((q.film.seconds() - 10.5).abs() < 1e-6);
+        q.save_at(Some(&dir));
+        let mut back = Queue::load_at(Some(&dir));
+        assert_eq!(back.film, q.film);
+        back.add_film();
+        assert!(back.film.scenes.is_empty());
+        let job = back.jobs.first().unwrap();
+        assert_eq!(job.out, PathBuf::from("/out/Reise.mov"));
+        assert_eq!(
+            job.args.join(" "),
+            "--out /out/Reise.mov --transition 1.0 --fade-out 2.0 --scene /a --dust --scene /b --dust"
+        );
+        back.save_at(Some(&dir));
+        let mut again = Queue::load_at(Some(&dir));
+        assert!(again.jobs[0].film && again.jobs[0].state == State::Paused);
+        again.jobs[0].state = State::Stopped;
+        again.requeue(0, true);
+        assert_eq!(again.jobs[0].args[0], "--overwrite");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

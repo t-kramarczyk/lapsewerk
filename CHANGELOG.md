@@ -1,5 +1,30 @@
 # Änderungen
 
+## 0.4.6 (29.12.2026)
+
+Vier neue Funktionen. Alle sind zuerst aus: Wer nichts einschaltet, bekommt denselben Film wie mit 0.4.5.
+
+**Bitte vor dem Update lesen:** Einen angefangenen Bilderordner aus 0.4.5 setzt 0.4.6 nicht fort. Stell ihn noch mit 0.4.5 fertig oder beginne in einem
+neuen Ordner neu. Deine Projekte bleiben erhalten.
+
+- **Flugzeuge und Satelliten entfernen** (Schritt 4, `--remove-trails`): nimmt Lichtspuren aus dem Nachthimmel. Ersetzt wird nur die Spur
+  selbst, aus den Bildern davor und danach. Was nur in einem Bild aufleuchtet, bleibt stehen, denn das kann eine Sternschnuppe sein.
+  Sehr schwache Spuren können übrig bleiben. Dazu **Vögel und Insekten entfernen** (`--remove-birds`, in Erprobung) für kleine dunkle Punkte im
+  hellen Himmel, bisher nur mit künstlich eingesetzten Vögeln geprüft.
+- **Mehrere Serien in einem Film** (Schritt 6 „Zum gemeinsamen Film hinzufügen“, `lapsewerk film`): Projekte hintereinander, mit hartem Schnitt oder
+  weichem Übergang. Jede Serie behält ihre Einstellungen. Auch ein einzelner Film kann jetzt aus dem Schwarz kommen und im
+  Schwarz enden.
+- **Ordner mit mehreren Serien** (Schritt 1, `lapsewerk series`): Lapsewerk zeigt, welche Serien in einem gemischten Ordner liegen, und du
+  wählst eine (oder ausdrücklich alle Fotos). Keine Datei wird verschoben.
+- **Sonne oder Mond ruhig halten** (Schritt 4, `--hold-disc`, in Erprobung): Die Scheibe bleibt im Video an ihrem Platz, auch als
+  Sichel, bei Belichtungssprüngen und hinter kurzen Wolken. Auch die Helligkeit der Scheibe wird geglättet. Ist sie am Anfang
+  oder Ende nicht ganz im Foto, nennt Lapsewerk die Bilder und lässt sie auf Klick weg. Geprüft mit echten Mondfotos. Finsternisse sind bisher nur mit
+  künstlichen Bildern geprüft.
+- **Behoben:** Wer in der App „Verwacklung ausgleichen“ erst nach der Analyse einschaltete, bekam den Film ohne
+  Ausgleich, bis das Projekt neu geöffnet wurde. Jetzt misst Lapsewerk die Bewegung vor dem Rechnen nach.
+- **Behoben:** Entstand während des Exports eine andere Datei mit demselben Namen, ersetzte die App sie ungefragt. Jetzt bleibt sie, dein Film
+  bekommt einen freien Namen, und die App sagt dir welchen.
+
 ## 0.4.5 (27.12.2026)
 
 Der Film zeigt jetzt das ganze Foto bis an den Rand, und einige Tagserien mit Farbprofil werden heller.

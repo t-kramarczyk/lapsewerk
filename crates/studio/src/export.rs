@@ -41,6 +41,8 @@ pub struct Corrections<'a> {
     pub regional: Option<&'a [Vec<f64>]>,
     /// Stabilization: how far to move the crop, per frame (thumb pixels).
     pub motion: Option<&'a [(f64, f64)]>,
+    /// The sun's or the moon's way through the photos, to hold it still ([`RenderArgs::hold_disc`]).
+    pub disc: Option<&'a crate::disc::DiscPath>,
     /// Per photo, its place between the darkest and brightest light (0..1), when the sharpening
     /// follows the light ([`crate::light_shares`]).
     pub light: Option<&'a [f64]>,
@@ -57,14 +59,17 @@ pub fn render(
     fix: &Corrections<'_>,
     measured_size: (usize, usize),
     args: &RenderArgs,
+    film: Option<&mut crate::film::Film>,
     rep: &dyn Reporter,
 ) -> Result<std::path::PathBuf, String> {
+    let in_film = film.is_some();
     let Corrections {
         offsets,
         brightening,
         dust,
         regional,
         motion,
+        disc,
         light,
     } = *fix;
     let n = seq.len();
@@ -73,7 +78,41 @@ pub fn render(
     if mw == 0 || mh == 0 {
         return Err("frame 0 rendered empty".into());
     }
-    let (box_w, box_h, exact) = work_box(args, mw, mh, motion.is_some());
+    let held = disc
+        .filter(|_| args.hold_disc)
+        .and_then(|d| d.views((v.width, v.height), args.position, (mw, mh)));
+    if let Some(d) = disc.filter(|_| args.hold_disc) {
+        for line in crate::disc::words(d, held.as_ref(), v.width, args.position) {
+            rep.note(&line);
+        }
+        if args.framing.is_some() || motion.is_some() {
+            return Err("holding the disc still works without a camera move and without stabilizing".into());
+        }
+    }
+    let held = held.map(|h| h.views);
+    // The view held is a part of the photo: worked at the size that gives it the video's pixels, or
+    // the photo's own when it has fewer.
+    let (box_w, box_h, exact) = match held.as_ref().and_then(|v| v.first()) {
+        Some(view) => {
+            let (w, h) = (
+                (v.width as f64 / view.width).ceil() as usize,
+                (v.height as f64 / view.height).ceil() as usize,
+            );
+            let photo = seq.source_size(0).map_or((w, h), |(a, b)| {
+                // As the measured picture lies (an upright photo's size is given lying).
+                if (a >= b) == (mw >= mh) { (a, b) } else { (b, a) }
+            });
+            if photo.0 < w {
+                rep.note(&format!(
+                    "note:          the part of the photo shown has {:.0} pixels across for the video's {}: a smaller video would be as sharp",
+                    photo.0 as f64 * view.width,
+                    v.width
+                ));
+            }
+            (w.min(photo.0), h.min(photo.1), false)
+        }
+        None => work_box(args, mw, mh, motion.is_some()),
+    };
     // Stabilizing by whole pixels keeps the sharpness the same in every frame, but leaves up to half
     // a pixel of each jolt. In a smaller video that half pixel is a visible share of the picture
     // (a tripod bumped by wind jumps for one frame): below 2160 px on the long side the crop moves by
@@ -94,16 +133,16 @@ pub fn render(
     }
     // Resuming what can't be resumed: refused before the folder is touched (its settings file
     // stays, so a finished delivery is not taken for a stopped one).
-    if args.resume
-        && !(args.denoise.is_none()
-            && args.blend <= 1
-            && args.astro == crate::stage::AstroParams::default()
-            && args.tween == 0)
-    {
+    if args.resume && !frame_by_frame(args) {
         return Err("resuming works without denoise, blend, star work and in-between frames (they use neighbouring frames over a window)".into());
     }
     // The output: a movie, or a folder of 16-bit TIFF frames (on any system; resumable).
-    let mut sink = if args.sequence {
+    let mut sink = if let Some(film) = film {
+        if args.sequence || args.resume {
+            return Err("a series of a film has no output of its own".into());
+        }
+        Sink::Film(film)
+    } else if args.sequence {
         let w = lapsewerk_video::FrameWriter::create_as(
             &args.out,
             v,
@@ -193,11 +232,7 @@ pub fn render(
     let mut said_aside: Vec<String> = Vec::new();
     let start = match &mut sink {
         Sink::Frames(w) if w.next() > 0 || !w.damaged_all().is_empty() => {
-            let alone = args.denoise.is_none()
-                && args.blend <= 1
-                && args.astro == crate::stage::AstroParams::default()
-                && args.tween == 0;
-            if !alone {
+            if !frame_by_frame(args) {
                 return Err("resuming works without denoise, blend, star work and in-between frames (they use neighbouring frames over a window)".into());
             }
             let there = w.next();
@@ -368,6 +403,13 @@ pub fn render(
 
     let mut encoder = Out {
         sink: &mut sink,
+        fade: (!args.fade.is_off()).then(|| {
+            (
+                args.fade,
+                video_frames(args, n),
+                crate::film::Dimmer::new(args.video.transfer),
+            )
+        }),
         clip: ColourClip::new(hdr_peak.is_none()).with_camera_wb({
             let keyframes = seq.keyframe_frames();
             !keyframes.is_empty() && seq.camera_only_keyframes().len() == keyframes.len()
@@ -409,6 +451,21 @@ pub fn render(
     let mut error = None;
     let mut stage = Stage::new(args.denoise, args.blend, args.astro, &args.repair, args.tween);
     let mut sky_frame = None;
+    if !args.transients.is_off() {
+        let found = find_sky_at(seq, plan, offsets, measured_size, args);
+        let moving = args.framing.is_some_and(|m| m.moves())
+            || found
+                .as_ref()
+                .is_some_and(|(m, i)| sky_moves(seq, plan, offsets, measured_size, args, m, *i));
+        let mut sky = found.map(|(m, _)| m);
+        if sky.is_none() && !moving {
+            sky = all_sky(seq, plan, offsets, measured_size, args);
+            if sky.is_some() {
+                rep.note("sky clean-up:  no land found: the whole picture is taken as sky");
+            }
+        }
+        stage.set_transients(args.transients, sky, moving);
+    }
     if stage.wants_sky() {
         let found = find_sky_at(seq, plan, offsets, measured_size, args);
         sky_frame = found.as_ref().map(|(_, i)| *i);
@@ -530,7 +587,23 @@ pub fn render(
                     {
                         lapsewerk_core::blacks::deepen(&mut rgb, lapsewerk_core::blacks::night_share(l));
                     }
-                    if w < v.width || h < v.height {
+                    if let Some(view) = held.as_ref().and_then(|v| v.get(i)) {
+                        let win = lapsewerk_core::framing::Window {
+                            left: view.left * w as f64,
+                            top: view.top * h as f64,
+                            width: view.width * w as f64,
+                            height: view.height * h as f64,
+                        };
+                        lapsewerk_core::framing::resample(&rgb, w, h, win, v.width, v.height)
+                            .and_then(|data| Image16::new(v.width, v.height, data))
+                            .ok_or_else(|| format!("frame {}: cannot scale the view", i + 1))
+                            .and_then(|frame| {
+                                stage
+                                    .push(i, frame)
+                                    .into_iter()
+                                    .try_for_each(|f| encoder.push(&f.data, f.width))
+                            })
+                    } else if w < v.width || h < v.height {
                         Err(format!(
                             "frame {} renders {w}×{h}, smaller than the {}×{} video",
                             i + 1,
@@ -694,6 +767,11 @@ pub fn render(
             stage.time.as_secs_f64() / n as f64
         ));
     }
+    if let Some(t) = stage.transients() {
+        for line in transient_words(args, t, n) {
+            rep.note(&line);
+        }
+    }
     // Repairs can add frames (gaps filled): the movie's length is what was written.
     let written = usize::try_from(sink.frames()).unwrap_or(n);
     let clip_line = clip.words();
@@ -741,9 +819,21 @@ pub fn render(
     let total = match &sink {
         Sink::Frames(w) => w.frames_total() as u64,
         Sink::Movie(e) => e.frames(),
+        Sink::Film(_) => 0,
     };
     if let Sink::Frames(w) = &sink {
         note_past_end(w, rep, &said_aside);
+    }
+    if in_film {
+        rep.note(&format!(
+            "scene:         {written} frame{} into the film ({:.1} s; rendered in {:.1} s, {:.2} s/frame with {} job(s))",
+            if written == 1 { "" } else { "s" },
+            written as f64 * f64::from(v.fps_den) / f64::from(v.fps_num),
+            started.elapsed().as_secs_f64(),
+            started.elapsed().as_secs_f64() / n as f64,
+            args.jobs
+        ));
+        return Ok(args.out.clone());
     }
     let path = sink.finish()?;
     if args.sequence {
@@ -827,6 +917,92 @@ pub fn render(
     Ok(path)
 }
 
+/// How many video frames `n` photos make: with those put into gaps and in between.
+#[must_use]
+pub fn video_frames(args: &RenderArgs, n: usize) -> usize {
+    let photos = n + args.repair.fill.iter().map(|(_, m)| m).sum::<usize>();
+    photos.saturating_sub(1) * (args.tween + 1) + 1
+}
+
+/// Whether each video frame is made from its photo alone, so a stopped render can go on anywhere: no
+/// work that looks at neighbouring frames.
+#[must_use]
+pub fn frame_by_frame(args: &RenderArgs) -> bool {
+    args.denoise.is_none()
+        && args.blend <= 1
+        && args.astro == crate::stage::AstroParams::default()
+        && args.transients.is_off()
+        && args.tween == 0
+}
+
+/// Every one of `frames` (from 0) counted from 1, runs shortened ("3, 7-9").
+fn every_frame(frames: &[usize]) -> String {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for f in frames.iter().map(|f| f + 1) {
+        match runs.last_mut() {
+            Some((_, b)) if *b + 1 == f => *b = f,
+            _ => runs.push((f, f)),
+        }
+    }
+    runs.iter()
+        .map(|&(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What was taken out of the sky, for the log: how much, and in which video frames (from 1).
+fn transient_words(args: &RenderArgs, t: &crate::stage::TransientsDone, n: usize) -> Vec<String> {
+    use lapsewerk_core::transient::LightTrails;
+    if t.no_sky {
+        return vec![
+            "sky clean-up:  no sky found (looked in 5 frames): nothing taken out, light trails and birds stay".to_owned(),
+        ];
+    }
+    // As numbered in the video: in-between frames come before every frame but the first.
+    let said = |v: &[(usize, usize)]| {
+        let frames: Vec<usize> = v.iter().map(|(f, _)| f * (args.tween + 1)).collect();
+        (
+            v.iter().map(|(_, k)| k).sum::<usize>(),
+            v.len(),
+            every_frame(&frames),
+        )
+    };
+    let mut out = Vec::new();
+    if args.transients.trails != LightTrails::Keep {
+        let counted = |v: &[(usize, Vec<lapsewerk_core::transient::Streak>)]| -> Vec<(usize, usize)> {
+            v.iter().map(|(f, s)| (*f, s.len())).collect()
+        };
+        let (k, f, list) = said(&counted(&t.trails));
+        out.push(if k == 0 {
+            format!("light trails:  none taken out ({} dark frame(s) looked through)", t.looked.0)
+        } else {
+            format!("light trails:  {k} taken out in {f} video frame(s): {list} (from 1); filled from the frames around them")
+        });
+        let (k, f, list) = said(&counted(&t.single));
+        if k > 0 {
+            out.push(format!(
+                "light trails:  {k} seen in one frame only left in, possibly meteors, in {f} video frame(s): {list} (from 1); --remove-trails all takes them out too"
+            ));
+        }
+        if args.transients.trails == LightTrails::All {
+            out.push("note:          --remove-trails all takes meteors out as well".to_owned());
+        }
+    }
+    if args.transients.birds {
+        let (k, f, list) = said(&t.birds);
+        out.push(if k == 0 {
+            format!("birds:         none taken out ({} bright frame(s) looked through)", t.looked.1)
+        } else {
+            format!("birds:         {k} small dark thing(s) (birds, insects) taken out of the sky in {f} video frame(s): {list} (from 1)")
+        });
+    }
+    out.push(format!(
+        "sky clean-up:  {:.2} s/frame",
+        t.time.as_secs_f64() / n.max(1) as f64
+    ));
+    out
+}
+
 /// The photo a resume renders from and the video frame that photo becomes, when `there` video
 /// frames exist: repairs put frames into gaps (shifting the numbers) and replace frames from their
 /// neighbours, so it starts at the last good photo (neither replaced nor after a gap) whose video
@@ -873,9 +1049,10 @@ fn manifest(args: &RenderArgs, plan: &DevelopPlan, offsets: &[f64], n: usize) ->
     // The program and the LightCraft that made them: frames of another build develop differently
     // (also when `.lapsewerk-settings`, which says it in words, is gone).
     let mut text = format!(
-        "Lapsewerk {} LightCraft {} {r:?} frames {n}",
+        "Lapsewerk {} LightCraft {} {} frames {n}",
         env!("CARGO_PKG_VERSION"),
-        env!("LAPSEWERK_LIGHTCRAFT")
+        env!("LAPSEWERK_LIGHTCRAFT"),
+        used_only(&format!("{r:?}"))
     );
     for &k in plan.keyframes() {
         text.push_str(&format!(" {k}:{:?}", plan.settings(k, 0.0)));
@@ -895,6 +1072,16 @@ fn manifest(args: &RenderArgs, plan: &DevelopPlan, offsets: &[f64], n: usize) ->
         offsets.join(","),
         settings_in_words(args, plan, n)
     )
+}
+
+/// The arguments' text without the settings from after 0.4.5 that are off: a fingerprint without them
+/// is the one it was before there were any.
+fn used_only(text: &str) -> String {
+    let off = lapsewerk_core::transient::TransientParams::default();
+    let unfaded = crate::film::Fade::default();
+    text.replace(&format!(" transients: {off:?},"), "")
+        .replace(&format!(" fade: {unfaded:?},"), "")
+        .replace(" hold_disc: false,", "")
 }
 
 /// The render's settings in words, one `name: value` a line, for a refused resume to say which
@@ -921,7 +1108,10 @@ fn settings_in_words(args: &RenderArgs, plan: &DevelopPlan, n: usize) -> String 
 /// render's fingerprint that come from the settings alone (not the frame count, repairs or
 /// keyframes, which the analysis decides or the writer compares later). Deflicker, keep light and
 /// passes are left out: they only decide the offsets, which are compared with a tolerance.
-const EARLY_SETTINGS: [&str; 16] = [
+const EARLY_SETTINGS: [&str; 19] = [
+    "hold disc",
+    "fade",
+    "sky clean-up",
     "program",
     "photos",
     "lens profiles",
@@ -957,6 +1147,35 @@ pub fn early_settings_words(args: &RenderArgs) -> String {
 
 /// The render's settings in words but its keyframes, one `name: value` a line.
 fn args_in_words(args: &RenderArgs, n: usize) -> Vec<String> {
+    let mut words = usual_words(args, n);
+    // Settings from after 0.4.5 are said only when used: without them a delivery's settings stay as
+    // they were, and its frames go on being its own.
+    if !args.transients.is_off() {
+        use lapsewerk_core::transient::LightTrails;
+        words.push(format!(
+            "sky clean-up: light trails {}, birds {}",
+            match args.transients.trails {
+                LightTrails::Keep => "kept",
+                LightTrails::Moving => "out (single ones kept)",
+                LightTrails::All => "out",
+            },
+            if args.transients.birds { "out" } else { "kept" }
+        ));
+    }
+    if args.hold_disc {
+        words.push("hold disc: on".to_owned());
+    }
+    if !args.fade.is_off() {
+        words.push(format!(
+            "fade: {} frames in, {} out",
+            args.fade.start, args.fade.end
+        ));
+    }
+    words
+}
+
+/// [`args_in_words`] as up to 0.4.5.
+fn usual_words(args: &RenderArgs, n: usize) -> Vec<String> {
     let v = &args.video;
     let mut words = vec![format!(
         "program: Lapsewerk {}, LightCraft {}",
@@ -1629,8 +1848,10 @@ impl ColourClip {
 }
 
 /// The sink as the render loop writes to it, with the frames counted for [`ColourClip`].
-struct Out<'a> {
-    sink: &'a mut Sink,
+struct Out<'a, 'f> {
+    sink: &'a mut Sink<'f>,
+    /// The fade and the video's length in frames, when it has one.
+    fade: Option<(crate::film::Fade, usize, crate::film::Dimmer)>,
     clip: ColourClip,
     /// Output sharpening ([`lapsewerk_core::sharpen`]), 0: none.
     sharpen: f64,
@@ -1640,7 +1861,7 @@ struct Out<'a> {
     earlier: Vec<(usize, [(f32, usize); 2])>,
 }
 
-impl Out<'_> {
+impl Out<'_, '_> {
     fn keep(&mut self) -> Result<(), String> {
         let frame = usize::try_from(self.sink.frames()).unwrap_or(usize::MAX);
         if let Some(e) = self.earlier.iter().find(|e| e.0 == frame) {
@@ -1660,24 +1881,35 @@ impl Out<'_> {
             let mut sharp = rgb.to_vec();
             lapsewerk_core::sharpen::unsharp(&mut sharp, width, amount);
             self.clip.add(frame, &sharp);
-            return self.sink.push(&sharp, width);
+            return self.write(frame, &sharp, width);
         }
         self.clip.add(frame, rgb);
-        self.sink.push(rgb, width)
+        self.write(frame, rgb, width)
+    }
+
+    fn write(&mut self, frame: usize, rgb: &[u16], width: usize) -> Result<(), String> {
+        match &self.fade {
+            Some((f, total, dimmer)) if f.level(frame, *total) < 1.0 => {
+                self.sink.push(&dimmer.at(rgb, f.level(frame, *total)), width)
+            }
+            _ => self.sink.push(rgb, width),
+        }
     }
 }
 
 /// Where the frames go: a movie, or a folder of TIFF frames.
-enum Sink {
+enum Sink<'f> {
     Movie(Encoder),
     Frames(lapsewerk_video::FrameWriter),
+    /// A film of several series: this one's frames go into it.
+    Film(&'f mut crate::film::Film),
 }
 
-impl Sink {
+impl Sink<'_> {
     /// Keeps the frame there (whole, as written) as the next one.
     fn keep(&mut self) -> Result<(), String> {
         match self {
-            Self::Movie(_) => Err("a movie keeps no frames".into()),
+            Self::Movie(_) | Self::Film(_) => Err("a movie keeps no frames".into()),
             Self::Frames(w) => w.keep_existing().map_err(|e| e.to_string()),
         }
     }
@@ -1686,6 +1918,7 @@ impl Sink {
         match self {
             Self::Movie(e) => e.push(rgb, width, 0, 0),
             Self::Frames(w) => w.push(rgb, width, 0, 0),
+            Self::Film(f) => return f.push(rgb, width),
         }
         .map_err(|e| e.to_string())
     }
@@ -1695,6 +1928,7 @@ impl Sink {
             Self::Movie(e) => e.frames(),
             // Every frame in the folder, those of an earlier run too.
             Self::Frames(w) => w.next() as u64,
+            Self::Film(f) => f.in_scene() as u64,
         }
     }
 
@@ -1702,6 +1936,7 @@ impl Sink {
         match self {
             Self::Movie(e) => e.light_level(),
             Self::Frames(w) => w.light_level(),
+            Self::Film(_) => None,
         }
     }
 
@@ -1709,6 +1944,7 @@ impl Sink {
         match self {
             Self::Movie(e) => e.finish().map_err(|e| e.to_string()),
             Self::Frames(w) => w.finish_checked().map_err(|e| e.to_string()),
+            Self::Film(f) => Ok(f.settings().out.clone()),
         }
     }
 }
@@ -1838,6 +2074,36 @@ fn sky_in_frame(
     args: &RenderArgs,
     i: usize,
 ) -> Option<lapsewerk_core::skymask::SkyMatte> {
+    frame_to_look_at(seq, plan, offsets, measured_size, args, i)
+        .and_then(|f| lapsewerk_core::astro::sky_matte(&f))
+}
+
+/// The whole frame as sky for the sky's clean-up, when first, middle and last frame show nothing else.
+fn all_sky(
+    seq: &mut Sequence,
+    plan: &DevelopPlan,
+    offsets: &[f64],
+    measured_size: (usize, usize),
+    args: &RenderArgs,
+) -> Option<lapsewerk_core::skymask::SkyMatte> {
+    let last = seq.len().checked_sub(1)?;
+    let mut sky = None;
+    for i in [0, last / 2, last] {
+        let f = frame_to_look_at(seq, plan, offsets, measured_size, args, i)?;
+        sky = Some(lapsewerk_core::astro::all_sky(&f)?);
+    }
+    sky
+}
+
+/// Frame `i` as the video shows it, without the video's repairs.
+fn frame_to_look_at(
+    seq: &mut Sequence,
+    plan: &DevelopPlan,
+    offsets: &[f64],
+    measured_size: (usize, usize),
+    args: &RenderArgs,
+    i: usize,
+) -> Option<Image16> {
     let n = seq.len();
     let v = args.video;
     let (mw, mh) = measured_size;
@@ -1857,7 +2123,7 @@ fn sky_in_frame(
     if w < v.width || h < v.height {
         return None;
     }
-    let frame = match args.framing {
+    match args.framing {
         Some(mv) => {
             let win = lapsewerk_core::framing::window(
                 mv.at_frame(0, n),
@@ -1877,8 +2143,7 @@ fn sky_in_frame(
             v.height,
         )
         .ok(),
-    };
-    frame.and_then(|f| lapsewerk_core::astro::sky_matte(&f))
+    }
 }
 
 /// Whether the sky lies elsewhere in the middle or the last frame than in `sky` (found in frame

@@ -4,10 +4,12 @@
 //! `lapsewerk-app` opens the window. Without a window or GPU (tests, CI, looking at the UI):
 //! `lapsewerk-app --snapshot OUT.png [--size 1440x900] [--open FOLDER] [--step N] [--lang de|en] [--after S]
 //!  [--mode play|compare|frames] [--export] [--verify] [--measure] [--proof] [--copy] [--brush]
-//!  [--demo-edit] [--with-help] [--advanced] [--queue]`
+//!  [--demo-edit] [--with-help] [--advanced] [--queue] [--film]`
 //! opens `FOLDER`, works on to step `N` as if clicked through, waits until all work is done and
 //! draws the UI with LightCraft's CPU renderer (`--after S`: after S seconds, work still running).
 //! `--export` starts a real export there, as the button does (the project's format and target).
+
+#![recursion_limit = "256"]
 
 mod app;
 mod curve;
@@ -95,6 +97,7 @@ struct Snapshot {
     help: bool,
     advanced: bool,
     queue: bool,
+    film: bool,
     mode: Option<app::PreviewMode>,
 }
 
@@ -135,6 +138,7 @@ fn parse(args: &[String]) -> Result<Option<Snapshot>, String> {
         help: args.iter().any(|a| a == "--with-help"),
         advanced: args.iter().any(|a| a == "--advanced"),
         queue: args.iter().any(|a| a == "--queue"),
+        film: args.iter().any(|a| a == "--film"),
         mode: value("--mode").and_then(|m| match m.as_str() {
             "compare" => Some(app::PreviewMode::Compare),
             "frames" => Some(app::PreviewMode::Frames),
@@ -149,7 +153,7 @@ const USAGE: &str = "usage:
   lapsewerk-app --snapshot OUT.png [--size 1440x900] [--open FOLDER] [--step N] [--lang de|en] [--after S]
                 [--mode play|compare|frames] [--export] [--verify] [--measure] [--proof] [--copy]
                 [--brush] [--demo-edit]
-                [--with-help] [--advanced] [--queue]
+                [--with-help] [--advanced] [--queue] [--film]
                                 a picture of the app without a screen (for docs and tests);
                                 --export (with --step 6) really exports, as the button does: the
                                 project's format and target (a 4K movie takes minutes and room)
@@ -212,6 +216,7 @@ fn main() -> ExitCode {
                 app.help = s.help;
                 app.open_advanced = s.advanced;
                 app.autopilot_queue = s.queue;
+                app.autopilot_film = s.film;
                 app.autopilot_mode = s.mode;
                 app.open_folder(f);
             }

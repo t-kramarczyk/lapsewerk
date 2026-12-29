@@ -475,6 +475,17 @@ pub fn stale_partials(target: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// What the error of a finished movie says that went to a free name beside its target.
+const KEPT_BESIDE: &str = "appeared while the movie was rendered and was kept; the new movie is ";
+
+/// The finished movie an error in words speaks of: its name was taken by another file while it was
+/// rendered, that file was kept, and the movie lies beside it.
+#[must_use]
+pub fn kept_beside(error: &str) -> Option<PathBuf> {
+    let (_, path) = error.split_once(KEPT_BESIDE)?;
+    Some(PathBuf::from(path)).filter(|p| p.is_file())
+}
+
 /// Moves the finished movie `partial` to `target` without replacing anything: a file that appeared at
 /// `target` during the render is kept, and the movie goes to a free name beside it, returned in the
 /// error. Uses a hard link, which fails if the name exists; where the volume has none (exFAT, some
@@ -482,10 +493,7 @@ pub fn stale_partials(target: &Path) -> Vec<PathBuf> {
 fn place_without_replacing(partial: &Path, target: &Path) -> Result<PathBuf, Error> {
     let taken = |kept: PathBuf| Error::Target {
         path: target.to_path_buf(),
-        reason: format!(
-            "appeared while the movie was rendered and was kept; the new movie is {}",
-            kept.display()
-        ),
+        reason: format!("{KEPT_BESIDE}{}", kept.display()),
     };
     let io = |e: std::io::Error| Error::Target {
         path: target.to_path_buf(),

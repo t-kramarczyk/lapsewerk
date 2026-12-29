@@ -159,7 +159,7 @@ fn photos_text(seq: &Sequence, opts: &MeasureSettings) -> String {
 /// The version and the measuring settings an analysis was made with.
 fn setup_text(opts: &MeasureSettings, seq: &Sequence) -> String {
     format!(
-        "v{VERSION} {} {} edge {} reference {:?} stabilize {} lens {}{}",
+        "v{VERSION} {} {} edge {} reference {:?} stabilize {} lens {}{}{}",
         env!("CARGO_PKG_VERSION"),
         build_print(),
         opts.edge,
@@ -173,6 +173,8 @@ fn setup_text(opts: &MeasureSettings, seq: &Sequence) -> String {
         } else {
             ""
         },
+        // (Said only when asked for: an analysis without it stays as it was.)
+        if opts.hold_disc { " disc light" } else { "" },
     )
 }
 
@@ -335,7 +337,7 @@ pub fn analyse_cached(
         })
         .filter(|(a, old)| old.len() == seq.len() && a.as_shot.stops.len() == seq.len());
     let a = match earlier {
-        Some((old_a, old)) if !opts.stabilize => {
+        Some((old_a, old)) if !opts.stabilize && !opts.hold_disc => {
             let (mut again, moved) = compare_frames(&frames, &old, &old_a.as_shot.clipped);
             let photos_again = photos_changed.as_ref().map(|c| {
                 for (a, c) in again.iter_mut().zip(c) {
@@ -1117,7 +1119,7 @@ fn opts(v: &[Option<f64>]) -> Value {
 
 fn to_json(a: &Analysis) -> Value {
     let p = &a.as_shot;
-    json!({
+    let mut v = json!({
         "exifRamp": nums(&a.exif_ramp),
         "ramp": nums(&a.ramp),
         "checks": a.checks.iter().map(|c| json!([c.frame, num(c.reported), c.measured.map_or(Value::Null, num), num(c.used)])).collect::<Vec<_>>(),
@@ -1138,7 +1140,51 @@ fn to_json(a: &Analysis) -> Value {
             "ranges": p.ranges.iter().map(|r| r.map_or(Value::Null, |r| json!([num(f64::from(r.lo)), num(f64::from(r.hi))]))).collect::<Vec<_>>(),
             "seconds": p.time.as_secs_f64(),
         },
-    })
+    });
+    if let (Some(d), Some(o)) = (&a.disc, v.as_object_mut()) {
+        use lapsewerk_core::disc::Seen;
+        let seen = |s: &Seen| match s {
+            Seen::Disc => 0,
+            Seen::Covered => 1,
+            Seen::Bridged => 2,
+        };
+        o.insert(
+            "disc".into(),
+            json!({
+                "middle": d.middle.iter().map(|(x, y)| json!([num(*x), num(*y)])).collect::<Vec<_>>(),
+                "seen": d.seen.iter().map(seen).collect::<Vec<_>>(),
+                "radius": num(d.radius), "sunKnown": d.sun_known, "byLight": d.by_light,
+            }),
+        );
+    }
+    v
+}
+
+fn disc_of(v: &Value) -> Option<crate::disc::DiscPath> {
+    use lapsewerk_core::disc::Seen;
+    let path = crate::disc::DiscPath {
+        middle: v
+            .get("middle")?
+            .as_array()?
+            .iter()
+            .map(|p| Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?)))
+            .collect::<Option<_>>()?,
+        seen: v
+            .get("seen")?
+            .as_array()?
+            .iter()
+            .map(|s| match s.as_u64()? {
+                0 => Some(Seen::Disc),
+                1 => Some(Seen::Covered),
+                2 => Some(Seen::Bridged),
+                _ => None,
+            })
+            .collect::<Option<_>>()?,
+        radius: v.get("radius")?.as_f64()?,
+        sun_known: v.get("sunKnown")?.as_bool()?,
+        by_light: v.get("byLight")?.as_bool()?,
+    };
+    (path.middle.len() == path.seen.len()).then_some(path)
 }
 
 fn f(v: &Value) -> f64 {
@@ -1179,6 +1225,11 @@ fn from_json(v: &Value) -> Option<Analysis> {
                 .collect::<Option<Vec<_>>>()?,
         ),
         _ => None,
+    };
+    // A damaged one: the whole measured anew.
+    let disc = match v.get("disc") {
+        Some(d) => Some(disc_of(d)?),
+        None => None,
     };
     let as_shot = Pass {
         stops: opt_list(s, "stops")?,
@@ -1241,6 +1292,7 @@ fn from_json(v: &Value) -> Option<Analysis> {
                     .collect()
             })
             .unwrap_or_default(),
+        burnt: Vec::new(),
         time: Duration::from_secs_f64(s.get("seconds")?.as_f64()?.max(0.0)),
     };
     let a = Analysis {
@@ -1251,6 +1303,7 @@ fn from_json(v: &Value) -> Option<Analysis> {
         compensated: opt_list(v, "compensated")?,
         corrections: list(v, "corrections")?,
         motion,
+        disc,
         scene: list(v, "scene")?,
         video_trend: list(v, "videoTrend")?,
         edits: list(v, "edits")?,
@@ -1881,6 +1934,7 @@ mod tests {
         assert_eq!(b.as_shot.clipped, a.as_shot.clipped);
         assert_eq!(b.as_shot.ranges, a.as_shot.ranges);
         assert_eq!(b.motion, a.motion);
+        assert_eq!(b.disc, a.disc);
         assert!(b.scene[1].is_nan() && (b.scene[0] - -1.5).abs() < 1e-12);
         assert_eq!(b.video_trend, a.video_trend);
     }
@@ -1906,11 +1960,22 @@ mod tests {
                 clipped: vec![Some(0.25), None],
                 ranges: vec![Some(FrameRange { lo: -5.5, hi: 2.25 }), None],
                 colour: Vec::new(),
+                burnt: Vec::new(),
                 time: Duration::from_secs(3),
             },
             compensated: vec![Some(-1.5), None],
             corrections: vec![0.01, 0.0],
             motion: Some(vec![(0.5, -0.25), (0.0, 0.0)]),
+            disc: Some(crate::disc::DiscPath {
+                middle: vec![(0.25, 0.5), (0.3, 0.55)],
+                seen: vec![
+                    lapsewerk_core::disc::Seen::Covered,
+                    lapsewerk_core::disc::Seen::Bridged,
+                ],
+                radius: 0.05,
+                sun_known: true,
+                by_light: true,
+            }),
             scene: vec![-1.5, f64::NAN],
             video_trend: vec![-1.5, -1.6],
             edits: vec![0.0, 0.0],

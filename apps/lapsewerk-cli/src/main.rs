@@ -24,6 +24,7 @@ macro_rules! println {
 }
 
 mod bench;
+mod film;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -94,6 +95,7 @@ const USAGE: &str = "\
 usage:
   lapsewerk import  <folder> [--skip-foreign on|off|auto]   (frames, timing, exposure steps → <folder>/lapsewerk.json)
   lapsewerk analyze <folder> [--csv FILE] [--write-keyframes] [OPTIONS]
+  lapsewerk series  <folder>   (a folder of several series and single photos: which are in it)
   lapsewerk bench   <folder> [--frames N] [--size WxH]   (where render time goes)
   lapsewerk calibrate <folder>… [--out DIR]   (a colour profile of your camera from many of your raw
                     photos with their camera JPEG, at least 5 of a model, the more varied the better;
@@ -101,8 +103,10 @@ usage:
   lapsewerk verify  <frames folder>   (every frame against its SHA256SUMS.txt; exit 1 when one differs)
   lapsewerk --camera-profiles <folder>   (the camera profiles installed for the folder's camera)
   lapsewerk render  <folder> --from-project [OPTIONS]   (exactly as set in the app; options given win)
+  lapsewerk film    --out FILM.mov [--transition S] [--fade-in S] [--fade-out S] [--size WxH] [--fps N] …
+                    --scene <folder> [OPTIONS] --scene <folder> [OPTIONS] …   (several series in one film)
   lapsewerk render  <folder> --out FILE.mov [--size WxH] [--position X,Y] [--move-from X,Y,ZOOM] [--move-to X,Y,ZOOM] [--fps 25] [--codec prores422hq|prores422|prores4444|hevc]
-                    [--bitrate BPS] [--transfer srgb|rec709] [--hdr pq|hlg] [--hdr-peak EV] [--deflicker N] [--passes 1|2] [--verify] [--regional 6x4] [--denoise R] [--blend N] [--tween N] [--stabilize] [--dust] [--light-pollution F] [--reduce-stars F] [--star-trails N] [--sky X,Y,W,H] [--replace-outliers] [--fill-gaps] [--keep-light F] [--wb-smooth on|off|auto] [--skip-foreign on|off|auto] [--auto-brightness] [--base-look] [--render-jobs N] [--overwrite] [--sequence] [--frames tiff|dpx|exr] [--name NAME] [--timecode HH:MM:SS:FF] [--movie] [--resume] [--fit-orientation] [--sharpen F] [--subpixel] [--replace-frames N,N] [OPTIONS]
+                    [--bitrate BPS] [--transfer srgb|rec709] [--hdr pq|hlg] [--hdr-peak EV] [--deflicker N] [--passes 1|2] [--verify] [--regional 6x4] [--denoise R] [--blend N] [--tween N] [--stabilize] [--hold-disc] [--dust] [--light-pollution F] [--reduce-stars F] [--star-trails N] [--remove-trails moving|all] [--remove-birds] [--sky X,Y,W,H] [--replace-outliers] [--fill-gaps] [--keep-light F] [--wb-smooth on|off|auto] [--skip-foreign on|off|auto] [--auto-brightness] [--base-look] [--render-jobs N] [--overwrite] [--sequence] [--frames tiff|dpx|exr] [--name NAME] [--timecode HH:MM:SS:FF] [--movie] [--resume] [--fit-orientation] [--sharpen F] [--subpixel] [--replace-frames N,N] [OPTIONS]
 analyze:
   --write-keyframes    make the suggested keyframes: an XMP sidecar, to edit in LightCraft, beside
                        each suggested frame that has none (existing sidecars are never changed)
@@ -115,6 +119,9 @@ options:
   --skip-first N       leave out the folder's first N photos (test shots before the series);
                        frame numbers then count from the first photo kept
   --skip-last N        leave out the folder's last N photos
+  --series N|PHOTO     take one series of a folder that holds several (see lapsewerk series): its number
+                       there, or the name of a photo of it; the others stay where they are and count
+                       nowhere
   --skip-foreign on|off|auto  photos that do not belong to the series: taken at another time than
                        the rest (another day; files of another shoot with the same numbers), or
                        with another camera or lens; read from their EXIF, exposure never counts.
@@ -221,6 +228,13 @@ render:
                        hand on a keyframe is kept exactly). auto (default): when the white balance
                        changes from frame to frame
   --stabilize          remove camera shake (renders 4 % larger and crops against the shake)
+  --hold-disc          (still on trial) sun, moon or an eclipse: find the disc in every photo and hold
+                       it still in the video, as near to --position (default the middle) as its way
+                       allows; where it stands is said, and which frames miss it. Clouds are bridged, a
+                       sun covered whole is held by the moon before it, and the brightness is evened by
+                       the disc's own. Shows the part of the photo its way leaves
+                       free (at least a third). Not with --stabilize, --move-from/--move-to, night sky
+                       work (--light-pollution, --reduce-stars, --star-trails) or --remove-…
   --dust               remove sensor dust: soft dark spots in the same place in every frame, found
                        where the scene is smooth (sky, mist, still water)
   --blend N            motion blur: each frame blended with its neighbours, N frames in all (2-8)
@@ -232,12 +246,30 @@ render:
                        sky found in the first frame: within both); keep the foreground out of it
   --reduce-stars F     dim the stars by this fraction (0-1; 0.5 calms a busy sky)
   --star-trails N      star trails, fading over N frames (0: endless trails)
+  --remove-trails moving|all  take light trails (aircraft, satellites) out of the night sky, filled
+                       from the frames around them. moving: only those that go on in a frame before
+                       or after; one seen in a single frame may be a meteor and stays. all: every one
+  --remove-birds       (still on trial) take small dark things (birds, insects) out of the bright sky,
+                       likewise
+  --fade-in S          fade from black over the first S seconds of the video (0 to 30)
+  --fade-out S         fade to black over the last S seconds
   --replace-outliers   replace frames that stand out from their neighbours (a flash, headlights)
                        by the neighbours blended
   --fill-gaps          put blended frames into pauses of the capture (a card change), so the
                        video does not jump there
   --denoise R          temporal noise reduction over R frames on each side (1-4; 2 is a good start)
-  --denoise-tolerance T  how much change counts as noise, in multiples of it (default 1; 2 averages more)";
+  --denoise-tolerance T  how much change counts as noise, in multiples of it (default 1; 2 averages more)
+film (several series in one film; each keeps its own settings):
+  --scene FOLDER [OPTIONS]  a series, in the film's order, with the options `render` takes; with
+                       --from-project those saved in the app. What belongs to the whole film is not
+                       taken from a series: size, frame rate, codec, curve, HDR, timecode, frames
+  --out, --size, --fps, --codec, --transfer, --hdr, --timecode, --sequence …  before the first
+                       --scene: for the whole film; left out, as the first series has them
+  --transition S       a soft transition of S seconds between the series, mixed in linear light
+                       (0 to 10; default 0: a hard cut); at most half of either series, and the
+                       film is that much shorter
+  --fade-in S, --fade-out S  from black at the film's start, to black at its end
+                       (a film cannot be continued with --resume: it is made in one go)";
 
 struct Args {
     /// Check that the export fits on its disk before measuring (`--no-space-check`: don't).
@@ -263,6 +295,8 @@ struct Args {
     wb_smooth: lapsewerk_studio::WbSmooth,
     /// Whether photos that do not belong to the series are left out (`--skip-foreign`).
     skip_foreign: lapsewerk_studio::SkipForeign,
+    /// One series of a folder of several (`--series`): a photo of it, or its number.
+    series: Option<String>,
     /// `--camera-profile`: a profile's name or a `.dcp` file as given, the file once resolved
     /// ([`camera_profile_chosen`]).
     camera_profile: Option<String>,
@@ -344,17 +378,19 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("analyze") => parse(rest, false)
             .and_then(camera_profile_chosen)
-            .and_then(|a| a.map_or(Ok(()), |a| run(&a))),
+            .and_then(|a| a.map_or(Ok(()), |a| run(&a, None))),
         Some("render") => parse(rest, true)
             .and_then(camera_profile_chosen)
-            .and_then(|a| a.map_or(Ok(()), |a| run(&a))),
+            .and_then(|a| a.map_or(Ok(()), |a| run(&a, None))),
         // `lapsewerk --camera-profiles FOLDER`: the list, as `analyze FOLDER --camera-profiles` gives it.
         Some("--camera-profiles") if args.get(1).is_none_or(|a| a.starts_with("--")) => {
             Err("folder missing: lapsewerk --camera-profiles FOLDER".to_owned())
         }
         Some("--camera-profiles") => parse(&args, false).and_then(camera_profile_chosen).map(|_| ()),
+        Some("film") => film::run(rest),
         Some("bench") => bench::run(rest),
         Some("import") => import(rest),
+        Some("series") => series(rest),
         Some("calibrate") => calibrate(rest),
         Some("verify") => verify(rest),
         Some("-h" | "--help") => {
@@ -689,6 +725,7 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
     let mut lens_vignette = false;
     let mut wb_smooth = lapsewerk_studio::WbSmooth::Auto;
     let mut skip_foreign = lapsewerk_studio::SkipForeign::Auto;
+    let mut series = None;
     let mut camera_profile = None;
     let mut list_camera_profiles = false;
     let mut hot_pixels = true;
@@ -729,6 +766,7 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
     let mut regional = None;
     let mut blend = 1usize;
     let mut stabilize = false;
+    let mut hold_disc = false;
     let mut dust = false;
     let mut keep_light = None;
     let mut tolerance = 1.0f32;
@@ -739,9 +777,11 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
     let mut sky: Option<lapsewerk_core::deflicker::Rect> = None;
     let mut reduce_stars: Option<f32> = None;
     let mut star_trails: Option<usize> = None;
+    let mut transients = lapsewerk_core::transient::TransientParams::default();
     let mut replace_outliers = false;
     let mut fill_gaps = false;
     let mut tween = 0usize;
+    let (mut fade_in, mut fade_out) = (0.0_f64, 0.0_f64);
     let mut deflicker = Some(lapsewerk_core::deflicker::DeflickerParams::default().smoothing_frames);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -773,6 +813,7 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
                 skip_foreign = lapsewerk_studio::SkipForeign::parse(value("--skip-foreign")?)
                     .ok_or("--skip-foreign expects on, off or auto")?;
             }
+            "--series" => series = Some(value("--series")?.clone()),
             "--camera-profile" => camera_profile = Some(value("--camera-profile")?.clone()),
             "--camera-profiles" => list_camera_profiles = true,
             "--skip-first" => {
@@ -840,6 +881,20 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
                     .and_then(|(x, y)| Some((x.trim().parse::<f64>().ok()?, y.trim().parse::<f64>().ok()?)))
                     .filter(|(x, y)| (0.0..=1.0).contains(x) && (0.0..=1.0).contains(y))
                     .ok_or("--position expects X,Y between 0 and 1, such as 0.5,1")?;
+            }
+            "--fade-in" | "--fade-out" => {
+                render_only(a)?;
+                let s = value(a)?
+                    .replace(',', ".")
+                    .parse()
+                    .ok()
+                    .filter(|s: &f64| (0.0..=30.0).contains(s))
+                    .ok_or_else(|| format!("{a} expects seconds from 0 to 30"))?;
+                if a == "--fade-in" {
+                    fade_in = s;
+                } else {
+                    fade_out = s;
+                }
             }
             "--tween" => {
                 render_only(a)?;
@@ -971,6 +1026,24 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
                         .filter(|v| (0.0..=1.0).contains(v))
                         .ok_or("--reduce-stars expects 0 to 1, such as 0.5")?,
                 );
+            }
+            "--remove-trails" => {
+                render_only(a)?;
+                use lapsewerk_core::transient::LightTrails;
+                transients.trails = match value("--remove-trails")?.as_str() {
+                    "moving" => LightTrails::Moving,
+                    "all" => LightTrails::All,
+                    "off" => LightTrails::Keep,
+                    other => {
+                        return Err(format!(
+                            "--remove-trails {other}: moving (a trail seen in one frame only stays: it may be a meteor), all or off"
+                        ));
+                    }
+                };
+            }
+            "--remove-birds" => {
+                render_only(a)?;
+                transients.birds = true;
             }
             "--star-trails" => {
                 render_only(a)?;
@@ -1138,6 +1211,10 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
                 render_only(a)?;
                 stabilize = true;
             }
+            "--hold-disc" => {
+                render_only(a)?;
+                hold_disc = true;
+            }
             "--dust" => {
                 render_only(a)?;
                 dust = true;
@@ -1266,7 +1343,27 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
         } else if !out.extension().is_some_and(|e| e.eq_ignore_ascii_case("mov")) {
             return Err("--out must end in .mov (or use --sequence for a folder of TIFF frames)".into());
         }
+        if hold_disc {
+            let not = [
+                ("--stabilize", stabilize),
+                ("--move-from/--move-to", move_from.is_some() || move_to.is_some()),
+                ("--light-pollution", light_pollution.is_some()),
+                ("--reduce-stars", reduce_stars.is_some()),
+                ("--star-trails", star_trails.is_some()),
+                ("--remove-trails/--remove-birds", !transients.is_off()),
+            ];
+            if let Some((name, _)) = not.iter().find(|n| n.1) {
+                return Err(format!(
+                    "--hold-disc does not go with {name} (the view follows the sun or the moon, so land and stars move in it)"
+                ));
+            }
+        }
+        let rate = f64::from(fps.0) / f64::from(fps.1.max(1));
         Some(RenderArgs {
+            fade: lapsewerk_studio::film::Fade {
+                start: (fade_in * rate).round() as usize,
+                end: (fade_out * rate).round() as usize,
+            },
             out,
             photos: String::new(),
             lens_vignette,
@@ -1306,6 +1403,7 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
             base_look,
             brightness,
             stabilize,
+            hold_disc,
             dust,
             blend,
             denoise: (denoise_radius > 0).then_some(lapsewerk_core::temporal::DenoiseParams {
@@ -1323,6 +1421,7 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
                 trails: star_trails,
                 trails_area: sky,
             },
+            transients,
             // Filled in from the analysis (`run`).
             repair: lapsewerk_studio::stage::RepairParams {
                 replace: replace_frames,
@@ -1357,6 +1456,7 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
         lens_vignette,
         wb_smooth,
         skip_foreign,
+        series,
         camera_profile,
         list_camera_profiles,
         camera_look_asked: false,
@@ -1408,6 +1508,7 @@ fn camera_profile_chosen(mut args: Args) -> Result<Option<Args>, String> {
     } else {
         // The series' camera, from its first photo kept.
         let files = lapsewerk_studio::frame_files(&args.folder)?.files;
+        let files = series_files(files, &args.folder, args.series.as_deref(), false)?;
         let first = files
             .get(args.skip.0)
             .ok_or("--skip-first leaves no photo")?
@@ -1827,9 +1928,14 @@ fn app_skipped(project: &lapsewerk_develop::project::Project, folder: &Path) -> 
         .collect()
 }
 
-/// Says when the folder's frames differ from its project (frames added or removed since the import);
-/// `foreign` (photos that do not belong to the series, left out or not) are neither.
-fn check_project(folder: &Path, files: &[PathBuf], foreign: &[String]) {
+/// What to say when the folder's frames differ from its project (frames added or removed since the import);
+/// `foreign` (photos that do not belong to the series, left out or not) are neither, nor are the photos
+/// beside the one series that is worked on (`one_series`).
+fn check_project(folder: &Path, files: &[PathBuf], foreign: &[String], one_series: bool) -> Vec<String> {
+    let mut said = Vec::new();
+    if one_series {
+        return said;
+    }
     let list = |v: &[String]| {
         let shown: Vec<&str> = v.iter().take(5).map(String::as_str).collect();
         let more = v.len().saturating_sub(shown.len());
@@ -1840,30 +1946,33 @@ fn check_project(folder: &Path, files: &[PathBuf], foreign: &[String]) {
         }
     };
     match lapsewerk_develop::project::Project::load(folder) {
+        // A project of one series of the folder: the other photos are neither added nor gone.
+        Ok(Some(p)) if lapsewerk_studio::series::of_project(p.app.as_ref()).is_some() => {}
         Ok(Some(p)) => {
             let mut c = p.changes(files);
             let skipped = app_skipped(&p, folder);
             c.added.retain(|n| !skipped.contains(n) && !foreign.contains(n));
             c.removed.retain(|n| !foreign.contains(n));
             if !c.added.is_empty() {
-                eprintln!(
-                    "lapsewerk: not in the project (added since the import): {}",
+                said.push(format!(
+                    "not in the project (added since the import): {}",
                     list(&c.added)
-                );
+                ));
             }
             if !c.removed.is_empty() {
-                eprintln!(
-                    "lapsewerk: in the project but gone from the folder: {}",
+                said.push(format!(
+                    "in the project but gone from the folder: {}",
                     list(&c.removed)
-                );
+                ));
             }
             if !c.is_empty() {
-                eprintln!("lapsewerk: run `lapsewerk import` again to update the project");
+                said.push("run `lapsewerk import` again to update the project".to_owned());
             }
         }
         Ok(None) => {}
-        Err(e) => eprintln!("lapsewerk: project file ignored: {e}"),
+        Err(e) => said.push(format!("project file ignored: {e}")),
     }
+    said
 }
 
 /// The frames in `folder`, saying when JPEGs beside raws were left out.
@@ -1876,6 +1985,109 @@ pub fn frame_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
         );
     }
     Ok(f.files)
+}
+
+/// The photos of the series `which` names (`--series`), said when `say`; all of `files` without it (and the
+/// series the app works on said, when it does on one).
+fn series_files(
+    files: Vec<PathBuf>,
+    folder: &Path,
+    which: Option<&str>,
+    say: bool,
+) -> Result<Vec<PathBuf>, String> {
+    let project = lapsewerk_develop::project::Project::load(folder).ok().flatten();
+    let app = project.as_ref().and_then(|p| p.app.as_ref());
+    let Some(which) = which else {
+        if say && let Some((first, _)) = lapsewerk_studio::series::of_project(app) {
+            println!(
+                "series:        the app works on one series of this folder, from {first} on; this run takes all photos (--series {first}, or --from-project, as in the app)"
+            );
+        }
+        return Ok(files);
+    };
+    let own = lapsewerk_studio::series::files_of(&files, which, app)?;
+    if say {
+        let name = |p: Option<&PathBuf>| {
+            p.and_then(|p| p.file_name())
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+        };
+        println!(
+            "series:        {} of the folder's {} photos, {} to {} (--series); frames count from its first",
+            own.len(),
+            files.len(),
+            name(own.first()),
+            name(own.last())
+        );
+    }
+    Ok(own)
+}
+
+/// `lapsewerk series`: the series in a folder and its single photos, listed.
+fn series(args: &[String]) -> Result<(), String> {
+    let [folder] = args else {
+        return Err(format!("series expects one folder\n{USAGE}"));
+    };
+    let files = frame_files(Path::new(folder))?;
+    let p = lapsewerk_studio::series::propose(&files);
+    println!(
+        "series:        {} in {} photos, {} single photo(s)",
+        p.series.len(),
+        files.len(),
+        p.singles.len()
+    );
+    let time = |ms: i64| {
+        let (y, m, d) = lapsewerk_core::sequence::day_of(ms);
+        let s = ms.div_euclid(1000).rem_euclid(86_400);
+        format!("{y}-{m:02}-{d:02} {:02}:{:02}", s / 3600, s / 60 % 60)
+    };
+    for (k, s) in p.series.iter().enumerate() {
+        let last = s
+            .files
+            .last()
+            .and_then(|p| p.file_name())
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let gear: Vec<String> = [
+            s.camera.clone(),
+            s.lens.clone(),
+            s.focal_tenths.map(|f| format!("{} mm", f64::from(f) / 10.0)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        println!(
+            "{:>3}  {:>5} photos  {} to {}  every {:.0} s  {} … {last}  {}",
+            k + 1,
+            s.files.len(),
+            time(s.from_ms),
+            time(s.to_ms),
+            s.interval_ms as f64 / 1000.0,
+            s.key(),
+            gear.join(", ")
+        );
+    }
+    if !p.singles.is_empty() {
+        let names: Vec<String> = p
+            .singles
+            .iter()
+            .take(20)
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        println!(
+            "single photos: {}{}",
+            names.join(", "),
+            if p.singles.len() > 20 {
+                format!(" and {} more", p.singles.len() - 20)
+            } else {
+                String::new()
+            }
+        );
+    }
+    if !p.series.is_empty() {
+        println!(
+            "one of them:   lapsewerk render {folder:?} --series N --out FILE.mov (N, or the name of a photo of it); nothing is moved or copied"
+        );
+    }
+    Ok(())
 }
 
 /// `files` without the first and last photos `skip` leaves out (`--skip-first`, `--skip-last`),
@@ -1919,13 +2131,28 @@ fn pause_words(ms: i64) -> String {
     }
 }
 
-fn run(args: &Args) -> Result<(), String> {
+/// Runs one series: its analysis, and its render when asked for, into `film` when it is one of several.
+fn run(args: &Args, film: Option<&mut film::FilmRun>) -> Result<(), String> {
+    // What is checked for a series' own output is checked for the film as a whole ([`film::run`]).
+    let alone = film.is_none();
     let console = Console::default();
     let started = Instant::now();
-    let files = skip_files(frame_files(&args.folder)?, args.skip)?;
+    let files = series_files(
+        frame_files(&args.folder)?,
+        &args.folder,
+        args.series.as_deref(),
+        true,
+    )?;
+    let files = skip_files(files, args.skip)?;
     // Photos that do not belong to the series (another shoot's, with the same numbers): left out
     // before anything is opened or measured, so they count nowhere, as --skip-foreign says.
-    let (foreign, mixed) = lapsewerk_studio::foreign::find_all(&files);
+    let shots = lapsewerk_develop::shots(&files);
+    let (foreign, mixed) = lapsewerk_studio::foreign::find_all_in(&files, &shots);
+    if args.series.is_none()
+        && let Some(line) = lapsewerk_studio::series::hint(&shots)
+    {
+        println!("{line}");
+    }
     // The project there: one from before Lapsewerk 0.4.3 counts its frame numbers with the foreign photos.
     let project = if foreign.is_empty() {
         None
@@ -1987,7 +2214,7 @@ fn run(args: &Args) -> Result<(), String> {
     // Everything that can be checked without the frames is checked now, not after hours of measuring.
     // A destination outside the photo folder whose folder is not there (a delivery drive not
     // mounted): stopped, not made on the system disk in its place.
-    if let Some(r) = args.render.as_ref() {
+    if let Some(r) = args.render.as_ref().filter(|_| alone) {
         let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
         let (out, folder) = (abs(&r.out), abs(&args.folder));
         let parent = out.parent().filter(|d| !d.as_os_str().is_empty());
@@ -2002,7 +2229,7 @@ fn run(args: &Args) -> Result<(), String> {
         }
     }
     // Room for the export: a night's render that fills the disk at frame 1500 is found out now.
-    if let Some(r) = args.render.as_ref().filter(|_| args.space_check) {
+    if let Some(r) = args.render.as_ref().filter(|_| args.space_check && alone) {
         let frames = files.len() as u64 * (r.tween as u64 + 1);
         let there = if r.sequence && r.resume {
             let stem = lapsewerk_video::frames::frame_stem(&r.out);
@@ -2051,7 +2278,7 @@ fn run(args: &Args) -> Result<(), String> {
         }
         None => None,
     };
-    if let Some(r) = args.render.as_ref().filter(|r| !r.sequence) {
+    if let Some(r) = args.render.as_ref().filter(|r| !r.sequence && alone) {
         lapsewerk_video::preflight(&r.out, r.video, r.overwrite).map_err(|e| e.to_string())?;
         for p in lapsewerk_video::stale_partials(&r.out) {
             eprintln!(
@@ -2118,7 +2345,9 @@ fn run(args: &Args) -> Result<(), String> {
         .filter(|f| f.file_name().is_none_or(|n| !damaged.contains(&n)))
         .cloned()
         .collect();
-    check_project(&args.folder, &readable, &foreign_names);
+    for line in check_project(&args.folder, &readable, &foreign_names, args.series.is_some()) {
+        eprintln!("lapsewerk: {line}");
+    }
     // Which keyframes are automatic is kept in lapsewerk.json and marked in their sidecars: with
     // neither (keyframes made elsewhere) all count as edited, and none follows the others; said.
     let keyframes_there = seq.keyframe_frames().len();
@@ -2237,6 +2466,7 @@ fn run(args: &Args) -> Result<(), String> {
         jobs: args.jobs,
         reference: args.reference,
         stabilize: args.render.as_ref().is_some_and(|r| r.stabilize),
+        hold_disc: args.render.as_ref().is_some_and(|r| r.hold_disc),
         dust_hint: false,
     };
     // As measured before when the photos, keyframes and settings are unchanged (the app's analysis too).
@@ -2452,7 +2682,12 @@ fn run(args: &Args) -> Result<(), String> {
             )?;
             println!("csv:           {}", path.display());
         }
-        lapsewerk_studio::render(&mut seq, &plan, &a, &c, &console)?;
+        match film {
+            Some(film) => film.scene(&mut seq, &plan, &a, &c, &console)?,
+            None => {
+                lapsewerk_studio::render(&mut seq, &plan, &a, &c, &console)?;
+            }
+        }
         println!("total:         {:.1} s", started.elapsed().as_secs_f64());
     } else if let Some(path) = &args.csv {
         write_csv(path, &seq, &a, None, None, &a.offsets())?;
@@ -2573,7 +2808,9 @@ fn report(a: &Analysis, n: usize, after_gaps: &[usize]) {
         println!(
             "steps:         {} ({})",
             a.checks.len(),
-            if a.checks.is_empty() {
+            if a.disc.as_ref().is_some_and(|d| d.by_light) {
+                "the camera's exposure is in the disc's brightness, evened with it"
+            } else if a.checks.is_empty() {
                 "the exposure stays the same: nothing to check"
             } else if a.checks.iter().all(|c| c.reported == 0.0) {
                 "seen in the pictures, no EXIF"
@@ -2644,7 +2881,7 @@ fn report(a: &Analysis, n: usize, after_gaps: &[usize]) {
     }
     // Odd frames (a flash) are replaced in the movie and would dominate the figure: left out,
     // as the app does.
-    let odd = lapsewerk_core::quality::outliers(&a.compensated, lapsewerk_studio::OUTLIER_STOPS);
+    let odd = lapsewerk_studio::odd_frames(a);
     let steady: Vec<Option<f64>> = a
         .compensated
         .iter()
@@ -2748,6 +2985,23 @@ fn wb_rate(args: &Args) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_series_taken_by_hand_misses_nothing_of_the_projects_photos() {
+        let dir = std::env::temp_dir().join(format!("lapsewerk-series-project-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("lapsewerk.json"),
+            r#"{"lapsewerk":1,"frames":[{"file":"a.ARW"},{"file":"b.ARW"}]}"#,
+        )
+        .unwrap();
+        let one = [dir.join("a.ARW")];
+        // (--series A6700850.ARW beside a project of the whole folder)
+        assert!(check_project(&dir, &one, &[], true).is_empty());
+        let said = check_project(&dir, &one, &[], false);
+        assert!(said[0].contains("gone from the folder: b.ARW"), "{said:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_white_balance_smoothing_follows_the_frame_rate_given() {

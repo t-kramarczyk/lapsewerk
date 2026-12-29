@@ -54,6 +54,8 @@ pub struct Finish {
     /// The video's brightness shaped by hand: (frame, stops) points.
     pub brightness: Vec<(usize, f64)>,
     pub stabilize: bool,
+    /// Hold the sun's or the moon's disc still.
+    pub hold_disc: bool,
     /// Stabilize by the exact shift (resampled).
     pub subpixel: bool,
     /// Output sharpening on, and how strong ([`SHARPEN_DEFAULT`] unless changed).
@@ -85,9 +87,48 @@ pub struct Finish {
     pub replace_marked: Vec<usize>,
     /// Fill the gaps of the capture.
     pub fill_gaps: bool,
+    /// Light trails (aircraft, satellites) taken out of the night sky; and those seen in one frame
+    /// only too (possibly meteors).
+    pub remove_trails: bool,
+    pub remove_single_trails: bool,
+    /// Birds and insects taken out of the bright sky.
+    pub remove_birds: bool,
+    /// Seconds of a fade from black at the start and to black at the end (0: none).
+    pub fade_in: f32,
+    pub fade_out: f32,
 }
 
 impl Finish {
+    /// The choices as the render takes them: with the sun or the moon held still, those that need land and
+    /// stars to keep their place are off (they stay chosen, for when it is turned off again).
+    #[must_use]
+    pub fn in_use(&self) -> Self {
+        let mut f = self.clone();
+        if f.hold_disc {
+            f.stabilize = false;
+            f.light_pollution = false;
+            f.reduce_stars = None;
+            f.trails = None;
+            f.remove_trails = false;
+            f.remove_birds = false;
+        }
+        f
+    }
+
+    /// What is taken out of the sky, as the render takes it.
+    #[must_use]
+    pub fn transients(&self) -> lapsewerk_core::transient::TransientParams {
+        use lapsewerk_core::transient::{LightTrails, TransientParams};
+        TransientParams {
+            trails: match (self.remove_trails, self.remove_single_trails) {
+                (true, true) => LightTrails::All,
+                (true, false) => LightTrails::Moving,
+                _ => LightTrails::Keep,
+            },
+            birds: self.remove_birds,
+        }
+    }
+
     /// The camera profile chosen, while its file is there (one deleted or moved since: the camera look).
     #[must_use]
     pub fn usable_camera_profile(&self) -> Option<PathBuf> {
@@ -109,6 +150,7 @@ impl Default for Finish {
             camera_profile: None,
             brightness: Vec::new(),
             stabilize: false,
+            hold_disc: false,
             subpixel: false,
             sharpen: true,
             sharpen_amount: SHARPEN_DEFAULT,
@@ -128,6 +170,11 @@ impl Default for Finish {
             replace_outliers: true,
             replace_marked: Vec::new(),
             fill_gaps: true,
+            remove_trails: false,
+            remove_single_trails: false,
+            remove_birds: false,
+            fade_in: 0.0,
+            fade_out: 0.0,
         }
     }
 }
@@ -487,6 +534,18 @@ pub struct ProjectState {
     /// Photos that differ as foreign ones do but are too many to be stray ones (a block of another day
     /// or lens): kept, only said in step 1.
     pub mixed: Vec<lapsewerk_studio::foreign::ForeignPhoto>,
+    /// The series chosen in a folder of several: its first photo's name (what `--series` names it by) and
+    /// its photos' names. `None`: all of the folder's photos.
+    pub series: Option<(String, Vec<String>)>,
+    /// The app's settings for the folder's other series (by their first photo; "" for all photos), taken
+    /// up again when one is chosen.
+    pub other_series: serde_json::Map<String, Value>,
+    /// All of a folder of several series taken, asked for in so many words.
+    pub all_series: bool,
+    /// The series found in the folder, all of them, whichever is chosen.
+    pub proposal: lapsewerk_studio::series::Proposal,
+    /// A small picture from the middle of each.
+    pub series_pictures: Vec<Option<egui::TextureHandle>>,
     /// Keyframes whose sidecar holds only the camera's white balance ("as shot"): they edit nothing.
     pub camera_only: Vec<usize>,
     /// Keyframes made from the suggestions and never saved by hand: they follow the edited ones
@@ -529,6 +588,8 @@ pub struct ProjectState {
     pub quality: Option<lapsewerk_studio::Quality>,
     /// The keyframes changed since the analysis: measure again before correcting.
     pub stale: bool,
+    /// What `analysis` was measured with.
+    pub analysed_with: Option<MeasureSettings>,
     pub corrected: Option<Arc<Corrected>>,
     /// The finishing options the corrections were made with.
     pub corrected_with: Option<Finish>,
@@ -598,6 +659,8 @@ pub struct ProjectState {
     pub colour_clip: Option<Vec<ClipStretch>>,
     /// The frames that export wrote (to say "throughout" when a stretch is all of them).
     pub colour_clip_of: Option<usize>,
+    /// What the export said about the sky's clean-up (its log lines), for the done card.
+    pub export_notes: Vec<String>,
     /// The delivery as checked against its checksums ("Check delivery"): as written, and what differs.
     pub verified: Option<(usize, Vec<String>)>,
     /// The folder [`Self::verified`] was checked in.
@@ -645,6 +708,8 @@ pub struct ProjectState {
     /// Flicker before and after for a deflicker smoothing (kept while it stays the same).
     pub flicker_estimate: Option<(Option<f64>, (f64, f64))>,
     pub ask_overwrite: bool,
+    /// The user said yes to replacing what is there: the next export may, no other one.
+    pub replace_ok: bool,
     /// The next export goes on with the frames there (a stopped frame sequence).
     pub resume_next: bool,
 }
@@ -896,11 +961,7 @@ impl ProjectState {
     /// works over a window of neighbouring frames (denoise, blend, star work, in-between frames).
     #[must_use]
     pub fn can_resume(&self) -> bool {
-        let a = self.render_args(false);
-        a.denoise.is_none()
-            && a.blend <= 1
-            && a.astro == lapsewerk_studio::stage::AstroParams::default()
-            && a.tween == 0
+        lapsewerk_studio::export::frame_by_frame(&self.render_args(false))
     }
 
     /// The brightness shaped by hand as it renders: on the frames there, the first of two points
@@ -995,7 +1056,8 @@ impl ProjectState {
     /// the movie needs (dust, verification).
     #[must_use]
     pub fn render_args(&self, preview: bool) -> RenderArgs {
-        let f = &self.finish;
+        let in_use = self.finish.in_use();
+        let f = &in_use;
         let ((w, h), codec, (fps_num, fps_den), transfer) = self.format();
         RenderArgs {
             photos: lapsewerk_studio::photos_words(&self.files),
@@ -1031,7 +1093,7 @@ impl ProjectState {
                 as_written(f64::from(self.camera.x)),
                 as_written(f64::from(self.camera.y)),
             ),
-            framing: self.camera.framing(),
+            framing: self.camera.framing().filter(|_| !f.hold_disc),
             tween: f.tween,
             // As the command line reads them back (see `as_written`): the same offsets, bit for bit.
             deflicker: f.deflicker.then_some(as_written(f64::from(f.smoothing))),
@@ -1047,6 +1109,7 @@ impl ProjectState {
             auto_brightness: self.auto_brightness(),
             base_look: self.base_look(),
             stabilize: f.stabilize,
+            hold_disc: f.hold_disc,
             dust: f.dust && !preview,
             blend: if f.smooth_motion { 3 } else { 1 },
             denoise: f.denoise.then_some(lapsewerk_core::temporal::DenoiseParams {
@@ -1066,8 +1129,17 @@ impl ProjectState {
                     .trails
                     .and_then(|_| lapsewerk_core::deflicker::Rect::new(0.0, 0.0, 1.0, f.sky)),
             },
+            transients: f.transients(),
+            // Rounded as the command line reads its seconds back.
+            fade: lapsewerk_studio::film::Fade {
+                start: (as_written(f64::from(f.fade_in)) * f64::from(fps_num) / f64::from(fps_den.max(1)))
+                    .round() as usize,
+                end: (as_written(f64::from(f.fade_out)) * f64::from(fps_num) / f64::from(fps_den.max(1)))
+                    .round() as usize,
+            },
             jobs: 2,
-            overwrite: true,
+            // Only what the user said yes to replacing ([`App::start_export`]).
+            overwrite: false,
             repair: self.repair(),
             replace_outliers: false,
             fill_gaps: false,
@@ -1120,12 +1192,61 @@ impl ProjectState {
         lapsewerk_core::deflicker::Rect::new(0.0, top, 1.0, h)
     }
 
+    /// The analysis, while it is of these photos and holds what the settings chosen now need: made before
+    /// camera shake was to be removed, or the sun held still, it knows nothing of the motion.
+    #[must_use]
+    pub fn usable_analysis(&self) -> Option<Arc<Analysis>> {
+        let what = |m: &MeasureSettings| (m.edge, m.reference, m.stabilize, m.hold_disc);
+        (!self.stale && self.analysed_with.as_ref().map(what) == Some(what(&self.measure_settings())))
+            .then(|| self.analysis.clone())
+            .flatten()
+    }
+
+    /// Takes in a new analysis, with its warnings.
+    fn take_analysis(&mut self, a: Arc<Analysis>) {
+        let (frames, skipped): (Vec<lapsewerk_core::sequence::Frame>, Vec<(usize, usize)>) = self
+            .seq
+            .as_ref()
+            .map(|s| {
+                let s = lock(s);
+                (s.frames().to_vec(), s.skipped_gaps())
+            })
+            .unwrap_or_default();
+        self.quality = Some(lapsewerk_studio::quality_with(&a, &frames, &skipped));
+        self.analysis = Some(a);
+        self.flicker_estimate = None;
+    }
+
+    /// Whether the folder holds several series and none is chosen yet: nothing goes on until one is, or all
+    /// are taken in so many words. A project already worked on with all its photos stays with them.
+    #[must_use]
+    pub fn series_to_choose(&self) -> bool {
+        self.proposal.ask
+            && self.proposal.series.len() > 1
+            && self.series.is_none()
+            && !self.all_series
+            && self.reached <= 1
+    }
+
+    /// How the video holds the sun or the moon still, once that was measured.
+    #[must_use]
+    pub fn disc_held(&self) -> Option<lapsewerk_core::disc::Held> {
+        let a = self.usable_analysis()?;
+        let size = lapsewerk_studio::frame_size(&a.as_shot.sizes).ok()?;
+        let mut args = self.render_args(false);
+        lapsewerk_studio::upright(&mut args, size);
+        a.disc
+            .as_ref()?
+            .views((args.video.width, args.video.height), args.position, size)
+    }
+
     #[must_use]
     pub fn measure_settings(&self) -> MeasureSettings {
         MeasureSettings {
             edge: self.finish.edge,
             reference: self.reference_rect(),
-            stabilize: self.finish.stabilize,
+            stabilize: self.finish.in_use().stabilize,
+            hold_disc: self.finish.hold_disc,
             dust_hint: self.dust_known.is_none(),
             ..Default::default()
         }
@@ -1247,7 +1368,8 @@ impl ProjectState {
     }
 
     pub fn cli_args(&self) -> Vec<String> {
-        let f = &self.finish;
+        let in_use = self.finish.in_use();
+        let f = &in_use;
         let mut a: Vec<String> = Vec::new();
         let mut put = |k: &str, v: Option<String>| {
             a.push(k.to_owned());
@@ -1263,6 +1385,9 @@ impl ProjectState {
         put("--out", Some(self.target().to_string_lossy().into_owned()));
         if self.skip.0 > 0 {
             put("--skip-first", Some(self.skip.0.to_string()));
+        }
+        if let Some((first, _)) = &self.series {
+            put("--series", Some(first.clone()));
         }
         // Foreign photos as the app takes them (the choice, or the command line's own default
         // while none is made; kept in a project from before they were known).
@@ -1377,6 +1502,9 @@ impl ProjectState {
                 .collect();
             put("--brightness", Some(pts.join(",")));
         }
+        if f.hold_disc {
+            put("--hold-disc", None);
+        }
         if f.stabilize {
             put("--stabilize", None);
             if f.subpixel {
@@ -1414,6 +1542,19 @@ impl ProjectState {
         if let Some(t) = f.trails {
             put("--star-trails", Some(t.to_string()));
         }
+        if f.remove_trails {
+            let which = if f.remove_single_trails { "all" } else { "moving" };
+            put("--remove-trails", Some(which.to_owned()));
+        }
+        if f.remove_birds {
+            put("--remove-birds", None);
+        }
+        if f.fade_in > 0.0 {
+            put("--fade-in", Some(num(f64::from(f.fade_in))));
+        }
+        if f.fade_out > 0.0 {
+            put("--fade-out", Some(num(f64::from(f.fade_out))));
+        }
         if f.replace_outliers {
             put("--replace-outliers", None);
         }
@@ -1432,7 +1573,7 @@ impl ProjectState {
                 num(f64::from(self.camera.y))
             )),
         );
-        if let Some(m) = self.camera.framing() {
+        if let Some(m) = self.camera.framing().filter(|_| !f.hold_disc) {
             let view =
                 |v: lapsewerk_core::framing::View| format!("{},{},{}", num(v.x), num(v.y), num(v.zoom));
             put("--move-from", Some(view(m.from)));
@@ -1766,11 +1907,13 @@ impl ProjectState {
             "step": self.step,
             "finish": {
                 "deflicker": f.deflicker, "smoothing": f.smoothing, "thorough": f.thorough, "keepLight": f.keep_light, "holdBlacks": f.hold_blacks, "autoBright": f.auto_bright, "lensVignette": f.lens_vignette, "wbSmooth": f.wb_smooth, "cameraProfile": f.camera_profile, "brightness": f.brightness,
-                "stabilize": f.stabilize, "subpixel": f.subpixel, "sharpen": f.sharpen, "sharpenAmount": (f.sharpen_amount * 100.0).round() / 100.0, "sharpenFade": f.sharpen_fade, "dust": f.dust, "smoothMotion": f.smooth_motion, "tween": f.tween,
+                "stabilize": f.stabilize, "holdDisc": f.hold_disc, "subpixel": f.subpixel, "sharpen": f.sharpen, "sharpenAmount": (f.sharpen_amount * 100.0).round() / 100.0, "sharpenFade": f.sharpen_fade, "dust": f.dust, "smoothMotion": f.smooth_motion, "tween": f.tween,
                 "denoise": f.denoise, "lightPollution": f.light_pollution, "reduceStars": f.reduce_stars,
                 "trails": f.trails, "sky": f.sky, "reference": f.reference, "referenceLow": f.reference_low, "regional": f.regional,
                 "edge": f.edge, "replaceOutliers": f.replace_outliers, "replaceMarked": f.replace_marked,
                 "fillGaps": f.fill_gaps,
+                "removeTrails": f.remove_trails, "removeSingleTrails": f.remove_single_trails, "removeBirds": f.remove_birds,
+                "fadeIn": f.fade_in, "fadeOut": f.fade_out,
             },
             "camera": {
                 "move": self.camera.kind.name(), "amount": self.camera.amount,
@@ -1781,7 +1924,7 @@ impl ProjectState {
                 "size": self.size.map(|(w, h)| [w, h]), "codec": self.codec.map(codec_name),
                 "rec709": self.rec709, "hq": self.hq, "timecode": self.timecode, "frameName": self.frame_name, "out": self.out_for_file(), "folderName": self.name, "folderPath": self.folder,
                 "exported": self.exported.as_ref().map(|p| p.to_string_lossy().into_owned()),
-                "colourClipOf": self.colour_clip_of,
+                "colourClipOf": self.colour_clip_of, "notes": self.export_notes,
                 "colourClip": self.colour_clip.as_ref().map(|c| c.iter().map(|s| json!([s.from, s.to, s.colour, s.percent])).collect::<Vec<_>>()) },
             "measured": self.measured.zip(self.measured_for.as_ref()).map(|((whole, worst), print)| json!({
                 "for": print, "whole": whole, "worst": worst.map(|(a, j)| json!([a, j])),
@@ -1790,6 +1933,18 @@ impl ProjectState {
                 "len": self.measured_len, "leftOut": self.measured_left_out,
             })),
         });
+        // Only in a folder where one was chosen.
+        if let Some(o) = v.as_object_mut() {
+            if let Some((first, files)) = &self.series {
+                o.insert("series".into(), json!({ "first": first, "files": files }));
+            }
+            if !self.other_series.is_empty() {
+                o.insert("otherSeries".into(), Value::Object(self.other_series.clone()));
+            }
+            if self.all_series {
+                o.insert("allSeries".into(), Value::Bool(true));
+            }
+        }
         // A project from before foreign photos were known stays one until they are chosen for (its
         // frame numbers count with them; see `foreign_old`).
         if self.foreign_old
@@ -1841,6 +1996,13 @@ impl ProjectState {
             let at = |k: usize| a.get(k).and_then(Value::as_u64).map_or(0, |n| n as usize);
             self.skip = (at(0), at(1));
         }
+        self.series = lapsewerk_studio::series::of_project(Some(v));
+        self.other_series = v
+            .get("otherSeries")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        self.all_series = flag(v, "allSeries").unwrap_or(false);
         self.skip_foreign = v.get("skipForeign").and_then(Value::as_bool);
         // Settings without the entry: saved before foreign photos were known.
         self.foreign_old = lapsewerk_studio::foreign::project_choice(Some(v)).1;
@@ -1884,6 +2046,7 @@ impl ProjectState {
                 })
                 .unwrap_or_default();
             d.stabilize = flag(f, "stabilize").unwrap_or(false);
+            d.hold_disc = flag(f, "holdDisc").unwrap_or(false);
             d.subpixel = flag(f, "subpixel").unwrap_or(false);
             // A project from before the sharpening keeps its look (as with day ↔ night).
             // A project made before the strength was kept: the one its last render used (in its
@@ -1928,6 +2091,15 @@ impl ProjectState {
                 .map_or(d.edge, |e| (e as usize).clamp(256, 2048));
             d.replace_outliers = flag(f, "replaceOutliers").unwrap_or(true);
             d.fill_gaps = flag(f, "fillGaps").unwrap_or(true);
+            d.remove_trails = flag(f, "removeTrails").unwrap_or(false);
+            d.remove_single_trails = flag(f, "removeSingleTrails").unwrap_or(false);
+            d.remove_birds = flag(f, "removeBirds").unwrap_or(false);
+            let fade = |k: &str| {
+                f.get(k)
+                    .and_then(Value::as_f64)
+                    .map_or(0.0, |s| (s as f32).clamp(0.0, 10.0))
+            };
+            (d.fade_in, d.fade_out) = (fade("fadeIn"), fade("fadeOut"));
             d.replace_marked = f
                 .get("replaceMarked")
                 .and_then(Value::as_array)
@@ -1979,6 +2151,11 @@ impl ProjectState {
                     .collect()
             });
             self.colour_clip_of = e.get("colourClipOf").and_then(Value::as_u64).map(|n| n as usize);
+            self.export_notes = e
+                .get("notes")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect())
+                .unwrap_or_default();
             self.preset_chosen = e.get("preset").is_some();
             self.preset = e
                 .get("preset")
@@ -2146,6 +2323,8 @@ pub struct App {
     pub autopilot_measure: bool,
     /// Put the export in the queue at step 6 (screenshots, tests).
     pub autopilot_queue: bool,
+    /// Put the export in the film of several series twice at step 6 (screenshots).
+    pub autopilot_film: bool,
     /// Make a test video once at step 5.
     pub autopilot_proof: bool,
     /// Open the copy dialog once at step 3.
@@ -2209,6 +2388,7 @@ impl App {
             autopilot_verify: false,
             autopilot_measure: false,
             autopilot_queue: false,
+            autopilot_film: false,
             autopilot_proof: false,
             autopilot_copy: false,
             autopilot_brush: false,
@@ -2317,6 +2497,57 @@ impl App {
             return Err(t.target_missing.replace("{folder}", &d.display().to_string()));
         }
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))
+    }
+
+    /// Puts the open project in the film of several series, with its settings as they are now.
+    pub fn add_to_film(&mut self) {
+        let Some(p) = &self.project else { return };
+        if !p.timecode_ok() {
+            let t = self.lang.t();
+            self.say(t.timecode_bad.to_owned(), true);
+            return;
+        }
+        let scene = crate::queue::FilmScene {
+            // Two series of one folder told apart by their first photo.
+            name: p.series.as_ref().map_or_else(
+                || p.name.clone(),
+                |(first, _)| {
+                    let stem = Path::new(first).file_stem().unwrap_or_default();
+                    format!("{} · {}", p.name, stem.to_string_lossy())
+                },
+            ),
+            folder: p.folder.clone(),
+            args: p.cli_args(),
+            seconds: p.video_seconds(),
+        };
+        let (out, sequence) = (p.target(), p.sequence);
+        self.save_project_settings();
+        let plan = &mut self.queue.film;
+        if plan.scenes.is_empty() {
+            plan.folder = out.parent().map(Path::to_path_buf).unwrap_or_default();
+            plan.sequence = sequence;
+        }
+        plan.scenes.push(scene);
+        self.say(self.lang.t().film_added, false);
+    }
+
+    /// Lines the film of several series up in the queue.
+    pub fn queue_film(&mut self) {
+        let t = self.lang.t();
+        let plan = &self.queue.film;
+        let Some(first) = plan.scenes.first() else { return };
+        let out = plan.out();
+        if out.exists() || self.queue.has_target(&out) {
+            self.say(t.film_there, true);
+            return;
+        }
+        if let Err(e) = Self::make_target_folder(&first.folder, &out, t) {
+            self.say(e, true);
+            return;
+        }
+        let name = plan.name.trim().to_owned();
+        self.queue.add_film();
+        self.say(t.queue_added.replace("{name}", &name), false);
     }
 
     /// Puts the open project's export in the queue, with its settings as they are now.
@@ -2440,6 +2671,11 @@ impl App {
             skip_foreign: None,
             foreign_old: false,
             mixed: Vec::new(),
+            series: None,
+            other_series: serde_json::Map::new(),
+            all_series: false,
+            proposal: lapsewerk_studio::series::Proposal::default(),
+            series_pictures: Vec::new(),
             camera_only: Vec::new(),
             untouched: Vec::new(),
             edited_seen: String::new(),
@@ -2459,6 +2695,7 @@ impl App {
             analysis: None,
             quality: None,
             stale: false,
+            analysed_with: None,
             corrected: None,
             corrected_with: None,
             // Dust found before (kept with the corrections): said at once, at step 4 and the export,
@@ -2503,6 +2740,7 @@ impl App {
             delivered: None,
             colour_clip: None,
             colour_clip_of: None,
+            export_notes: Vec::new(),
             night: false,
             night_through: false,
             night_sky: false,
@@ -2528,6 +2766,7 @@ impl App {
             measured_len: 0,
             flicker_estimate: None,
             ask_overwrite: false,
+            replace_ok: false,
             resume_next: false,
         };
         // A damaged project file is kept beside (renamed), never written over; one from a newer
@@ -2549,6 +2788,18 @@ impl App {
                 } else {
                     self.lang.t().project_newer.to_owned()
                 });
+            }
+        }
+        // One series of the folder chosen before.
+        let folder_files = p.files.clone();
+        if let Some((_, names)) = &p.series {
+            let own = lapsewerk_studio::series::only(&p.files, names);
+            if own.len() > 1 {
+                p.all_photos = own.len();
+                p.files = own;
+            } else {
+                p.series = None;
+                damaged.get_or_insert_with(|| self.lang.t().series_gone.to_owned());
             }
         }
         // Test shots left out before: the photos kept (all, when the folder has fewer now).
@@ -2612,8 +2863,23 @@ impl App {
             };
             // Photos of another shoot among them: found before opening, left out when chosen so
             // (then they count nowhere), else offered in step 1.
-            let (foreign, mixed) = lapsewerk_studio::foreign::find_all(&files);
+            let shots = lapsewerk_develop::shots(&folder_files);
+            let own: Vec<_> = files
+                .iter()
+                .map(|f| {
+                    let at = folder_files.binary_search(f).ok();
+                    at.and_then(|i| shots.get(i)).cloned().unwrap_or_default()
+                })
+                .collect();
+            let (foreign, mixed) = lapsewerk_studio::foreign::find_all_in(&files, &own);
             let files = lapsewerk_studio::foreign::without(&files, &foreign, skip_foreign);
+            // A folder of several series: found all, to choose from in step 1.
+            let proposal = lapsewerk_studio::series::propose_of(&folder_files, &shots);
+            let series_pictures = if proposal.ask {
+                proposal.series.iter().map(series_picture).collect()
+            } else {
+                Vec::new()
+            };
             let opened = lapsewerk_studio::open(&files, &open, rep);
             match opened {
                 Ok((seq, plan)) => {
@@ -2636,6 +2902,8 @@ impl App {
                         files,
                         foreign,
                         mixed,
+                        proposal,
+                        series_pictures,
                     }))
                 }
                 Err(e) => Outcome::Failed(e),
@@ -2709,7 +2977,10 @@ impl App {
                 .collect()
         } else {
             let all = lapsewerk_studio::frame_files(&p.folder)
-                .map(|f| f.files)
+                .map(|f| match &p.series {
+                    Some((_, names)) => lapsewerk_studio::series::only(&f.files, names),
+                    None => f.files,
+                })
                 .unwrap_or_default();
             let n = all.len();
             all.get(p.skip.0.min(n)..n.saturating_sub(p.skip.1).max(p.skip.0.min(n)))
@@ -2747,6 +3018,81 @@ impl App {
         p.step = 1;
         let folder = p.folder.clone();
         self.save_project_settings();
+        self.open_folder(&folder);
+    }
+
+    /// All photos of a folder of several series after all.
+    pub fn take_all_series(&mut self) {
+        let Some(p) = &mut self.project else { return };
+        p.all_series = true;
+        self.save_project_settings();
+    }
+
+    /// Takes one of the folder's series ([`ProjectState::proposal`]) or, with `None`, all its photos: the
+    /// folder opened again so. Each keeps settings of its own; the originals stay where they are.
+    pub fn set_series(&mut self, which: Option<usize>) {
+        let Some(p) = &self.project else { return };
+        if self.task.is_some() {
+            return;
+        }
+        let names = |s: &lapsewerk_studio::series::Series| -> Vec<String> {
+            s.files
+                .iter()
+                .filter_map(|f| Some(f.file_name()?.to_string_lossy().into_owned()))
+                .collect()
+        };
+        let next = match which {
+            Some(i) => match p.proposal.series.get(i) {
+                Some(s) => Some((s.key(), names(s))),
+                None => return,
+            },
+            None => None,
+        };
+        let key = |s: &Option<(String, Vec<String>)>| s.as_ref().map_or_else(String::new, |s| s.0.clone());
+        if key(&next) == key(&p.series) {
+            return;
+        }
+        // What is set for the photos now is kept beside, and what was set for those chosen taken up.
+        let mut others = p.other_series.clone();
+        let mut now = p.app_settings();
+        if let Some(o) = now.as_object_mut() {
+            o.remove("series");
+            o.remove("otherSeries");
+        }
+        others.insert(key(&p.series), now);
+        let mut settings = others.remove(&key(&next)).unwrap_or_else(|| {
+            // A video of its own name, not written over the other series'.
+            let stem = Path::new(&key(&next))
+                .file_stem()
+                .map_or_else(String::new, |s| format!("-{}", s.to_string_lossy()));
+            json!({ "export": {
+                "preset": p.preset, "fps": p.fps, "folderName": p.name, "folderPath": p.folder,
+                "out": format!("{EXPORT_DIR}/{}{stem}.mov", p.name),
+            } })
+        });
+        if let Some(o) = settings.as_object_mut() {
+            if let Some((first, files)) = &next {
+                o.insert("series".into(), json!({ "first": first, "files": files }));
+            }
+            o.insert("otherSeries".into(), Value::Object(others));
+            if next.is_none() {
+                o.insert("allSeries".into(), Value::Bool(true));
+            }
+        }
+        let folder = p.folder.clone();
+        let saved = match ProjectFile::load(&folder) {
+            Ok(Some(mut file)) => {
+                file.app = Some(settings);
+                file.save(&folder).map_err(|e| e.to_string())
+            }
+            Ok(None) => Err("lapsewerk.json".to_owned()),
+            Err(e) => Err(e.to_string()),
+        };
+        // (A folder that cannot be written to: nothing could be chosen in it.)
+        if let Err(e) = saved {
+            self.say(format!("{}: {e}", self.lang.t().error), true);
+            return;
+        }
         self.open_folder(&folder);
     }
 
@@ -2851,6 +3197,9 @@ impl App {
     /// Unlocks and goes to the next step.
     pub fn next(&mut self) {
         let Some(p) = &mut self.project else { return };
+        if p.step == 1 && p.series_to_choose() {
+            return;
+        }
         let next = (p.step + 1).min(STEPS);
         p.reached = p.reached.max(next);
         self.go(next);
@@ -2883,6 +3232,7 @@ impl App {
         };
         p.corrected = None;
         let opts = p.measure_settings();
+        p.analysed_with = Some(opts);
         let folder = p.folder.clone();
         let task = Task::spawn(&self.ctx, move |rep| {
             let mut seq = lock(&seq);
@@ -2900,22 +3250,27 @@ impl App {
         let (Some(seq), Some(plan)) = (p.seq.clone(), p.plan.clone()) else {
             return;
         };
-        let analysis = if p.stale { None } else { p.analysis.clone() };
+        let analysis = p.usable_analysis();
         let opts = p.measure_settings();
         let args = p.render_args(true);
         p.corrected_with = Some(p.finish.clone());
         let folder = p.folder.clone();
         let task = Task::spawn(&self.ctx, move |rep| {
             let mut seq = lock(&seq);
+            let mut anew = None;
             let a = match analysis {
                 Some(a) => a,
                 None => match lapsewerk_studio::cache::analyse_cached(&mut seq, &plan, &opts, rep, &folder) {
-                    Ok(a) => Arc::new(a),
+                    Ok(a) => {
+                        let a = Arc::new(a);
+                        anew = Some((a.clone(), opts));
+                        a
+                    }
                     Err(e) => return Outcome::Failed(e),
                 },
             };
             match lapsewerk_studio::cache::correct_cached(&mut seq, &plan, &a, &opts, &args, rep, &folder) {
-                Ok(c) => Outcome::Corrected(Box::new(c)),
+                Ok(c) => Outcome::Corrected(Box::new(c), anew),
                 Err(e) => Outcome::Failed(e),
             }
         });
@@ -2936,7 +3291,7 @@ impl App {
         let task = Task::spawn(&self.ctx, move |rep| {
             let mut seq = lock(&seq);
             match lapsewerk_studio::correct(&mut seq, &plan, &a, &opts, &args, rep) {
-                Ok(c) => Outcome::Corrected(Box::new(c)),
+                Ok(c) => Outcome::Corrected(Box::new(c), None),
                 Err(e) => Outcome::Failed(e),
             }
         });
@@ -2953,6 +3308,7 @@ impl App {
         let (Some(seq), Some(plan)) = (p.seq.clone(), p.plan.clone()) else {
             return;
         };
+        let replace_ok = std::mem::take(&mut p.replace_ok);
         if !proof && !p.timecode_ok() {
             let t = self.lang.t();
             let why = if p.timecode.contains(';') {
@@ -2974,6 +3330,8 @@ impl App {
             self.say(t.target_queued.to_owned(), true);
             return;
         }
+        // Without the user's yes a file that is there, or appears while this one is made, is kept.
+        args.overwrite = replace_ok;
         if !proof && std::mem::take(&mut p.resume_next) {
             args.resume = true;
             args.overwrite = false;
@@ -3014,6 +3372,8 @@ impl App {
             let need = p.space_needed();
             if let Err(short) = lapsewerk_video::space::check(&args.out, need) {
                 p.space_refused = true;
+                // (Said yes to already: "start anyway" does not ask again.)
+                p.replace_ok = replace_ok;
                 // Nothing started: the folder just made for it goes again (only while empty).
                 if let Some(d) = &made {
                     let _ = std::fs::remove_dir(d);
@@ -3069,7 +3429,7 @@ impl App {
             self.say(text, true);
             return;
         }
-        let analysis = if p.stale { None } else { p.analysis.clone() };
+        let analysis = p.usable_analysis();
         let ready = (!p.stale && !correcting && p.corrected_with.as_ref() == Some(&p.finish))
             .then(|| p.corrected.clone())
             .flatten();
@@ -3078,6 +3438,7 @@ impl App {
         if !proof {
             p.exported = None;
             p.colour_clip = None;
+            p.export_notes.clear();
         }
         let folder = p.folder.clone();
         self.save_project_settings();
@@ -3856,6 +4217,26 @@ impl App {
         // Settings chosen for the user (day to night recommended): in the project file at once,
         // so a render from the command line or the queue has them too.
         let mut said_after: Option<String> = None;
+        // Another file took the video's name while it was made: that one was kept, the video is beside it.
+        let outcome = match outcome {
+            Outcome::Failed(e) if kind == TaskKind::Export => match lapsewerk_video::kept_beside(&e) {
+                Some(path) => {
+                    let name = |p: &Path| {
+                        p.file_name()
+                            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+                    };
+                    said_after = Some(
+                        t.export_beside
+                            .replace("{there}", &name(&p.out))
+                            .replace("{name}", &name(&path)),
+                    );
+                    p.out.clone_from(&path);
+                    Outcome::Exported(path)
+                }
+                None => Outcome::Failed(e),
+            },
+            o => o,
+        };
         let mut save = false;
         match outcome {
             Outcome::Opened(o) => {
@@ -3863,6 +4244,18 @@ impl App {
                 // Foreign photos left out (or kept): the photos are those opened.
                 p.foreign = o.foreign;
                 p.mixed = o.mixed;
+                p.proposal = o.proposal;
+                p.series_pictures = o
+                    .series_pictures
+                    .iter()
+                    .enumerate()
+                    .map(|(i, picture)| {
+                        let (w, h, rgba) = picture.as_ref()?;
+                        let image = egui::ColorImage::from_rgba_unmultiplied([*w, *h], rgba);
+                        let options = egui::TextureOptions::LINEAR;
+                        Some(self.ctx.load_texture(format!("series-{i}"), image, options))
+                    })
+                    .collect();
                 p.files = o.files;
                 // Unreadable files were left out: the frames are those opened.
                 p.skipped_names = o
@@ -4017,17 +4410,7 @@ impl App {
                     p.finish.sharpen_fade = true;
                     save = true;
                 }
-                let (frames, skipped): (Vec<lapsewerk_core::sequence::Frame>, Vec<(usize, usize)>) = p
-                    .seq
-                    .as_ref()
-                    .map(|s| {
-                        let s = lock(s);
-                        (s.frames().to_vec(), s.skipped_gaps())
-                    })
-                    .unwrap_or_default();
-                p.quality = Some(lapsewerk_studio::quality_with(&a, &frames, &skipped));
-                p.analysis = Some(Arc::from(a));
-                p.flicker_estimate = None;
+                p.take_analysis(Arc::from(a));
                 p.stale = false;
                 // At step 2 the corrections too while dust has not been looked for: they look
                 // for it, so "Hints" can say it there (kept on disk, step 5 reuses them).
@@ -4035,7 +4418,7 @@ impl App {
                     self.start_correct();
                 }
             }
-            Outcome::Corrected(c) if kind == TaskKind::MeasureResult => {
+            Outcome::Corrected(c, _) if kind == TaskKind::MeasureResult => {
                 // Said, not taken in: the preview's corrections stay as they are.
                 let mut stops = c.verified_seen.clone().unwrap_or_default();
                 // Photos the export replaces (a flash) and the jump across a gap it fills are not
@@ -4132,7 +4515,13 @@ impl App {
                 // Kept with the project, to show again on reopening.
                 save = true;
             }
-            Outcome::Corrected(c) => {
+            Outcome::Corrected(c, anew) => {
+                // Measured for them (motion, or the sun held still, asked for after step 2): from now on
+                // it is the analysis everywhere.
+                if let Some((a, with)) = anew {
+                    p.take_analysis(a);
+                    p.analysed_with = Some(with);
+                }
                 // "Measure result" measured these very corrections (reopened, nothing changed):
                 // kept; any change and it is gone.
                 let print = offsets_print(&c.offsets);
@@ -4216,6 +4605,11 @@ impl App {
                 // which says it with what helps.
                 p.colour_clip = notes.iter().find_map(|n| colour_clip_frames(n));
                 p.colour_clip_of = notes.iter().find_map(|n| written_frames(n));
+                p.export_notes = notes
+                    .iter()
+                    .filter(|n| crate::text::export_note(self.lang, n).is_some())
+                    .cloned()
+                    .collect();
                 // Kept with the project: the done card and its note come back after a restart.
                 save = true;
                 self.say(done, false);
@@ -4435,6 +4829,10 @@ impl App {
         } else if p.step == 6 && self.autopilot_queue {
             self.autopilot_queue = false;
             self.queue_export();
+        } else if p.step == 6 && self.autopilot_film {
+            self.autopilot_film = false;
+            self.add_to_film();
+            self.add_to_film();
         } else if p.step == 5 && p.corrected.is_some() && self.autopilot_measure && self.task.is_none() {
             self.autopilot_measure = false;
             self.start_measure_result();
@@ -4595,6 +4993,11 @@ pub fn stretches_words(lang: crate::text::Lang, s: &[ClipStretch]) -> String {
         .join(", ")
 }
 
+/// A small picture from the middle of a series: width, height, pixels.
+fn series_picture(s: &lapsewerk_studio::series::Series) -> Option<(usize, usize, Vec<u8>)> {
+    lapsewerk_develop::camera_picture(s.files.get(s.files.len() / 2)?, 240)
+}
+
 /// Where each of `before`'s frames is in `after` (by its photo), `None` where it is gone.
 #[must_use]
 pub fn frame_moves(before: &[PathBuf], after: &[PathBuf]) -> Vec<Option<usize>> {
@@ -4712,31 +5115,335 @@ mod tests {
         }
     }
 
-    /// One frame with `events`; where `label` was drawn (its middle), if it was.
-    fn click_frame(
+    /// One frame with `events` in a window `height` high; where `label` was drawn whole, if it was.
+    fn drawn(
         app: &mut App,
         ctx: &egui::Context,
         events: Vec<egui::Event>,
         label: &str,
-    ) -> Option<egui::Pos2> {
-        fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+        height: f32,
+    ) -> Option<egui::Rect> {
+        fn find(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
             match shape {
                 egui::Shape::Vec(all) => all.iter().find_map(|s| find(s, label)),
-                egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect().center()),
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
                 _ => None,
             }
         }
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1440.0, 2400.0),
+                egui::vec2(1440.0, height),
             )),
             events,
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| app.frame(ui));
         out.textures_delta.clear();
-        out.shapes.iter().find_map(|s| find(&s.shape, label))
+        out.shapes
+            .iter()
+            .find_map(|s| find(&s.shape, label).filter(|r| s.clip_rect.contains_rect(*r)))
+    }
+
+    /// Where `label` stands (its middle) in a window high enough for a whole page.
+    fn click_frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        label: &str,
+    ) -> Option<egui::Pos2> {
+        drawn(app, ctx, events, label, 2400.0).map(|r| r.center())
+    }
+
+    /// Whether `label` is in sight in a laptop's window, without scrolling.
+    fn in_sight(app: &mut App, ctx: &egui::Context, label: &str) -> bool {
+        drawn(app, ctx, vec![], label, 900.0);
+        drawn(app, ctx, vec![], label, 900.0).is_some()
+    }
+
+    /// A click on the switch left of `label`.
+    fn switch(app: &mut App, ctx: &egui::Context, label: &str) {
+        click_frame(app, ctx, vec![], label);
+        let r = drawn(app, ctx, vec![], label, 2400.0).unwrap_or_else(|| panic!("{label} is shown"));
+        click_at(app, ctx, egui::pos2(r.left() - 30.0, r.center().y + 6.0));
+    }
+
+    /// A click on what is labelled `label`.
+    fn click(app: &mut App, ctx: &egui::Context, label: &str) {
+        click_frame(app, ctx, vec![], label);
+        let at = click_frame(app, ctx, vec![], label).unwrap_or_else(|| panic!("{label} is shown"));
+        click_at(app, ctx, at);
+    }
+
+    fn click_at(app: &mut App, ctx: &egui::Context, at: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        click_frame(app, ctx, vec![egui::Event::PointerMoved(at)], "");
+        click_frame(app, ctx, vec![button(true)], "");
+        click_frame(app, ctx, vec![button(false)], "");
+    }
+
+    /// Waits until the movie for `target` is being written, then puts a file of its name there.
+    #[cfg(target_os = "macos")]
+    fn meanwhile(app: &mut App, ctx: &egui::Context, target: &Path) {
+        let started = Instant::now();
+        while lapsewerk_video::stale_partials(target).is_empty() {
+            assert!(
+                started.elapsed().as_secs() < 60 && app.task.is_some(),
+                "{:?}",
+                app.message.as_ref().map(|m| m.text.clone())
+            );
+            click_frame(app, ctx, vec![], "");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        std::fs::write(target, b"another film").unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_film_is_replaced_only_after_a_yes() {
+        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-yes-{}", std::process::id()));
+        let dir = frames("yes", 40);
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.lang = Lang::De;
+        app.autopilot = Some(6);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        let t = app.lang.t();
+        let target = app.project.as_ref().unwrap().target();
+        // Nothing there when asked for; a file of this name comes while the film is made: kept.
+        click(&mut app, &ctx, t.export);
+        meanwhile(&mut app, &ctx, &target);
+        settle(&mut app, &ctx);
+        assert_eq!(std::fs::read(&target).unwrap(), b"another film");
+        let made = app.project.as_ref().unwrap().exported.clone().unwrap();
+        assert_ne!(made, target);
+        assert!(std::fs::metadata(&made).unwrap().len() > 1000);
+        let said = app.message.as_ref().unwrap();
+        assert!(!said.error && said.text.contains(&*made.file_name().unwrap().to_string_lossy()));
+        // There from the start: not without the question, and replaced after a yes, once.
+        let p = app.project.as_mut().unwrap();
+        p.out.clone_from(&target);
+        p.exported = None;
+        app.start_export(false);
+        settle(&mut app, &ctx);
+        assert!(app.message.as_ref().unwrap().error);
+        assert_eq!(std::fs::read(&target).unwrap(), b"another film");
+        app.project.as_mut().unwrap().ask_overwrite = true;
+        // (The page's own button, left of "Cancel": the bar below has one of the same name.)
+        click_frame(&mut app, &ctx, vec![], t.cancel);
+        let cancel = drawn(&mut app, &ctx, vec![], t.cancel, 2400.0).unwrap();
+        click_at(
+            &mut app,
+            &ctx,
+            egui::pos2(cancel.left() - 60.0, cancel.center().y),
+        );
+        settle(&mut app, &ctx);
+        assert!(std::fs::metadata(&target).unwrap().len() > 1000);
+        assert!(!app.project.as_ref().unwrap().replace_ok);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn two_series_are_put_together_to_one_film_by_clicks() {
+        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-film-{}", std::process::id()));
+        let dir = frames("film", 12);
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.lang = Lang::De;
+        app.cli = Some(dir.join("no-such-program"));
+        app.autopilot = Some(6);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        let t = app.lang.t();
+        click(&mut app, &ctx, t.film_add);
+        assert_eq!(app.queue.film.scenes.len(), 1);
+        // One alone is no film.
+        click(&mut app, &ctx, t.film_make);
+        assert!(app.queue.jobs.is_empty());
+        app.project.as_mut().unwrap().finish.dust = true;
+        click(&mut app, &ctx, t.film_add);
+        assert_eq!(app.queue.film.scenes.len(), 2);
+        assert!(!app.queue.film.scenes[0].args.iter().any(|a| a == "--dust"));
+        assert!(app.queue.film.scenes[1].args.iter().any(|a| a == "--dust"));
+        // The later one first.
+        click(&mut app, &ctx, "⏷");
+        assert!(app.queue.film.scenes[0].args.iter().any(|a| a == "--dust"));
+        // A third, out again.
+        click(&mut app, &ctx, t.film_add);
+        assert_eq!(app.queue.film.scenes.len(), 3);
+        click(&mut app, &ctx, t.queue_remove);
+        assert_eq!(app.queue.film.scenes.len(), 2);
+        assert!(!app.queue.film.scenes[0].args.iter().any(|a| a == "--dust"));
+        // German numbers.
+        assert!(click_frame(&mut app, &ctx, vec![], "1,0").is_some());
+        click(&mut app, &ctx, t.film_cut);
+        assert_eq!(app.queue.film.transition, 0.0);
+        click(&mut app, &ctx, t.film_make);
+        assert!(app.queue.film.scenes.is_empty());
+        let job = app.queue.jobs.first().unwrap();
+        assert!(job.film);
+        assert_eq!(job.args.iter().filter(|a| *a == "--scene").count(), 2);
+        assert!(job.out.ends_with("Film.mov"), "{}", job.out.display());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn motion_looked_for_later_is_measured_before_the_video_is_made() {
+        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-motion-{}", std::process::id()));
+        let dir = frames("motion", 12);
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.lang = Lang::De;
+        app.autopilot = Some(4);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        let t = app.lang.t();
+        let p = app.project.as_mut().unwrap();
+        // Analysed at step 2, without a look at any motion: good for a video without…
+        assert!(
+            p.usable_analysis()
+                .is_some_and(|a| a.motion.is_none() && a.disc.is_none())
+        );
+        // …not for one with the shake removed, or the sun held still.
+        p.finish.stabilize = true;
+        assert!(p.usable_analysis().is_none());
+        p.finish.stabilize = false;
+        p.finish.remove_trails = true;
+        p.camera.kind = CameraMove::ALL[1];
+        assert!(p.usable_analysis().is_some());
+        let words = p.cli_args().join(" ");
+        assert!(
+            words.contains("--move-to") && !words.contains("--hold-disc"),
+            "{words}"
+        );
+        switch(&mut app, &ctx, t.hold_disc);
+        assert!(app.project.as_ref().unwrap().finish.hold_disc);
+        let p = app.project.as_mut().unwrap();
+        assert!(p.usable_analysis().is_none() && p.measure_settings().hold_disc);
+        // What does not go with it is off in the video, and still chosen.
+        let words = p.cli_args().join(" ");
+        assert!(words.contains("--hold-disc"), "{words}");
+        assert!(
+            !words.contains("--move-to") && !words.contains("--remove-trails"),
+            "{words}"
+        );
+        let args = p.render_args(false);
+        assert!(args.hold_disc && args.framing.is_none() && args.transients.is_off());
+        assert!(p.finish.remove_trails);
+        let saved = p.app_settings();
+        p.finish = Finish::default();
+        p.apply_app_settings(&saved);
+        assert!(p.finish.hold_disc);
+        // Off again, and the shake to be taken out, after the analysis: the preview's step measures it.
+        switch(&mut app, &ctx, t.hold_disc);
+        switch(&mut app, &ctx, t.stabilize);
+        let p = app.project.as_ref().unwrap();
+        assert!(p.finish.stabilize && !p.finish.hold_disc && p.usable_analysis().is_none());
+        app.next();
+        settle(&mut app, &ctx);
+        let p = app.project.as_ref().unwrap();
+        assert!(p.step == 5 && p.corrected.is_some());
+        assert!(p.usable_analysis().is_some_and(|a| a.motion.is_some()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn frames_without_the_whole_disc_are_left_out_by_a_click() {
+        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-disc-{}", std::process::id()));
+        let dir = frames("disc", 12);
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.lang = Lang::De;
+        app.autopilot = Some(4);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        // A disc that comes in at the left edge, whole from frame 5 on, as a measurement would give it.
+        let p = app.project.as_mut().unwrap();
+        p.finish.hold_disc = true;
+        let mut a = Arc::into_inner(p.analysis.take().unwrap()).expect("held by the project alone");
+        a.disc = Some(lapsewerk_studio::disc::DiscPath {
+            middle: (0..12).map(|i| (0.02 * f64::from(i) - 0.02, 0.5)).collect(),
+            seen: vec![lapsewerk_core::disc::Seen::Disc; 12],
+            radius: 0.05,
+            sun_known: false,
+            by_light: true,
+        });
+        p.analysis = Some(Arc::new(a));
+        p.analysed_with = Some(p.measure_settings());
+        // Only a part of the photo is shown: that counts for the sharpness too.
+        assert!(
+            p.disc_held()
+                .is_some_and(|h| h.zoom > 1.1 && h.cut == [0, 1, 2, 3])
+        );
+        click(&mut app, &ctx, "Die ersten 4 Fotos weglassen");
+        settle(&mut app, &ctx);
+        let p = app.project.as_ref().unwrap();
+        assert_eq!((p.skip, p.frames()), ((4, 0), 8));
+        assert_eq!(
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "jpg"))
+                .count(),
+            12
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn the_new_finishing_choices_are_kept_and_reach_the_command_line() {
+        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-new-{}", std::process::id()));
+        let dir = frames("new-choices", 12);
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.lang = Lang::De;
+        app.autopilot = Some(4);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        let p = app.project.as_mut().unwrap();
+        // Off by themselves, and then not a word of them anywhere.
+        let words = p.cli_args().join(" ");
+        assert!(p.render_args(false).transients.is_off() && p.render_args(false).fade.is_off());
+        assert!(
+            !words.contains("--remove") && !words.contains("--fade"),
+            "{words}"
+        );
+        p.finish.remove_trails = true;
+        p.finish.remove_birds = true;
+        p.finish.fade_out = 2.0;
+        let words = p.cli_args().join(" ");
+        assert!(
+            words.contains("--remove-trails moving --remove-birds --fade-out 2"),
+            "{words}"
+        );
+        assert_eq!(p.render_args(false).fade.end, 2 * p.fps as usize);
+        assert!(!p.can_resume(), "they look at neighbouring frames");
+        let t = app.lang.t();
+        click(&mut app, &ctx, t.single_trails);
+        let p = app.project.as_mut().unwrap();
+        assert!(p.cli_args().join(" ").contains("--remove-trails all"));
+        // Kept with the project, and as before for one that knows nothing of them.
+        let saved = p.app_settings();
+        let was = p.finish.clone();
+        p.finish = Finish::default();
+        p.apply_app_settings(&saved);
+        assert_eq!(
+            (p.finish.remove_single_trails, p.finish.remove_birds),
+            (true, true)
+        );
+        assert_eq!(p.finish.fade_out, was.fade_out);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
     }
 
     #[test]
@@ -4874,6 +5581,125 @@ mod tests {
         assert_eq!(p.finish.brightness, vec![(8, 0.5)]);
         // The original is never touched.
         assert_eq!(std::fs::read(dir.join("f005.jpg")).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn one_series_of_a_mixed_folder_is_taken_by_a_click_and_each_keeps_its_settings() {
+        let tmp = std::env::temp_dir();
+        let config = tmp.join(format!("lapsewerk-app-config-series-{}", std::process::id()));
+        let dir = tmp.join(format!("lapsewerk-app-series-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Twelve photos every 30 s, two single ones, and fourteen every 10 s months later.
+        let jpeg = include_bytes!("../../../crates/develop/tests/data/frame.jpg");
+        for i in 0..28 {
+            let when = match i {
+                0..12 => format!("2025:01:19 18:{:02}:{:02}", i / 2, (i % 2) * 30),
+                12..14 => format!("2025:03:0{} 12:00:00", i - 10),
+                _ => format!("2025:06:01 21:{:02}:{:02}", (i - 14) / 6, (i - 14) % 6 * 10),
+            };
+            let mut bytes = lapsewerk_develop::jpeg_taken_at(jpeg, &when, "ILCE-6400");
+            bytes.extend_from_slice(format!("frame {i}").as_bytes());
+            std::fs::write(dir.join(format!("f{i:03}.jpg")), bytes).unwrap();
+        }
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.lang = Lang::De;
+        app.autopilot = Some(1);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        let p = app.project.as_ref().unwrap();
+        assert_eq!((p.proposal.series.len(), p.proposal.singles.len()), (2, 2));
+        assert!(p.proposal.ask && p.series.is_none());
+        // Nothing chosen: as ever, and no word of it in the project or the command.
+        let whole = p.frames();
+        assert!(!p.cli_args().contains(&"--series".to_owned()));
+        assert!(p.app_settings().get("series").is_none() && p.app_settings().get("otherSeries").is_none());
+        let t = app.lang.t();
+        // Nothing goes on until one is taken, or all in so many words; both in sight in a laptop's
+        // window, and nothing said of all the photos together that is true of neither series.
+        let anyway = t.series_anyway.replace("{n}", &whole.to_string());
+        assert!(in_sight(&mut app, &ctx, t.series_take) && in_sight(&mut app, &ctx, &anyway));
+        assert!(in_sight(&mut app, &ctx, t.series_first) && !in_sight(&mut app, &ctx, t.gaps));
+        click(&mut app, &ctx, &format!("{}  ›", t.next));
+        click(&mut app, &ctx, t.start_analysis);
+        assert_eq!(app.project.as_ref().unwrap().step, 1);
+        click(&mut app, &ctx, &anyway);
+        let p = app.project.as_mut().unwrap();
+        assert!(!p.series_to_choose() && p.app_settings()["allSeries"] == true);
+        // Kept, and one worked on with all its photos before is not asked either.
+        p.all_series = false;
+        p.reached = 3;
+        assert!(!p.series_to_choose());
+        p.reached = 1;
+        assert!(p.series_to_choose());
+        p.all_series = true;
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        assert!(!app.project.as_ref().unwrap().series_to_choose());
+        assert!(in_sight(&mut app, &ctx, t.gaps));
+        click(&mut app, &ctx, t.series_take);
+        settle(&mut app, &ctx);
+        let p = app.project.as_mut().unwrap();
+        assert_eq!((p.frames(), p.files.len()), (12, 12));
+        assert!(
+            p.cli_args()
+                .windows(2)
+                .any(|w| w[0] == "--series" && w[1] == "f000.jpg")
+        );
+        assert!(
+            p.target().ends_with(format!("{}-f000.mov", p.name)),
+            "{}",
+            p.target().display()
+        );
+        p.finish.brightness = vec![(7, 0.5)];
+        // Told apart in a film of two series from one folder.
+        app.add_to_film();
+        assert!(app.queue.film.scenes[0].name.ends_with(" · f000"));
+        // The other one: settings of its own.
+        click(&mut app, &ctx, t.series_take);
+        settle(&mut app, &ctx);
+        let p = app.project.as_ref().unwrap();
+        assert_eq!(
+            (p.frames(), p.series.as_ref().unwrap().0.as_str()),
+            (14, "f014.jpg")
+        );
+        assert!(p.finish.brightness.is_empty() && p.foreign.is_empty());
+        assert!(p.target().ends_with(format!("{}-f014.mov", p.name)));
+        // Opened again later, the first still has what was set for it.
+        app.save_project_settings();
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        assert_eq!(app.project.as_ref().unwrap().frames(), 14);
+        app.set_series(Some(0));
+        settle(&mut app, &ctx);
+        let p = app.project.as_ref().unwrap();
+        assert_eq!((p.frames(), p.finish.brightness.clone()), (12, vec![(7, 0.5)]));
+        click(&mut app, &ctx, t.series_all);
+        settle(&mut app, &ctx);
+        let p = app.project.as_ref().unwrap();
+        assert!(p.series.is_none() && p.frames() == whole);
+        assert_eq!(
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "jpg"))
+                .count(),
+            28
+        );
+        // Its photos gone: said, and all there are taken.
+        app.set_series(Some(1));
+        settle(&mut app, &ctx);
+        for i in 14..28 {
+            std::fs::remove_file(dir.join(format!("f{i:03}.jpg"))).unwrap();
+        }
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        let p = app.project.as_ref().unwrap();
+        assert!(p.series.is_none() && p.frames() >= 12);
+        assert_eq!(p.project_note.as_deref(), Some(t.series_gone));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&config);
     }

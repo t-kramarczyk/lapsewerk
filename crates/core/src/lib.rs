@@ -1,6 +1,8 @@
 //! Lapsewerk core: the parts of a time-lapse workflow that do not depend on how a frame is developed.
 //!
 //! - [`sequence`]: frames, capture times, interval statistics and gaps.
+//! - [`disc`]: the sun’s or the moon’s disc found in every frame, to hold it still.
+//! - [`series`]: the series in a folder that holds more than one.
 //! - [`exposure`]: exposure values from camera settings and the compensation that cancels the camera's
 //!   exposure steps during a day-to-night ("holy grail") ramp.
 //! - [`keyframes`]: develop settings set on a few frames, interpolated over every frame.
@@ -18,6 +20,7 @@ pub mod blacks;
 pub mod daynight;
 pub mod defects;
 pub mod deflicker;
+pub mod disc;
 pub mod dust;
 pub mod exposure;
 pub mod framing;
@@ -26,10 +29,12 @@ pub mod keyframes;
 pub mod quality;
 pub mod regional;
 pub mod sequence;
+pub mod series;
 pub mod sharpen;
 pub mod skymask;
 pub mod smooth;
 pub mod stabilize;
 pub mod temporal;
+pub mod transient;
 pub mod tween;
 pub mod whitebalance;

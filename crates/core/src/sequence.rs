@@ -170,6 +170,12 @@ pub struct Shot {
     pub serial: Option<String>,
     /// The lens model, when recorded (a manual lens on an adapter has none).
     pub lens: Option<String>,
+    /// The focal length in tenths of a millimetre, when recorded.
+    pub focal_tenths: Option<u32>,
+    /// Width and height as recorded (another crop of the sensor differs), when recorded.
+    pub size: Option<(u32, u32)>,
+    /// Whether the photo is upright, when recorded.
+    pub upright: Option<bool>,
 }
 
 /// Why a photo does not belong to the series ([`foreign`]).
@@ -458,6 +464,7 @@ mod tests {
             camera: Some("SONY ILCE-6400".into()),
             serial: None,
             lens: Some("E 11mm F1.8".into()),
+            ..Shot::default()
         }
     }
 

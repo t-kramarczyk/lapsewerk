@@ -93,10 +93,15 @@ pub fn find(files: &[PathBuf]) -> Vec<ForeignPhoto> {
 /// ([`sequence::mixed`]: a second series, or a mix-up): never left out, only said ([`mixed_words`]).
 #[must_use]
 pub fn find_all(files: &[PathBuf]) -> (Vec<ForeignPhoto>, Vec<ForeignPhoto>) {
-    let shots = lapsewerk_develop::shots(files);
+    find_all_in(files, &lapsewerk_develop::shots(files))
+}
+
+/// [`find_all`] with the EXIF already read (`shots` beside `files`).
+#[must_use]
+pub fn find_all_in(files: &[PathBuf], shots: &[Shot]) -> (Vec<ForeignPhoto>, Vec<ForeignPhoto>) {
     (
-        found_in(files, &shots),
-        photos_of(files, &shots, sequence::mixed(&shots)),
+        found_in(files, shots),
+        photos_of(files, shots, sequence::mixed(shots)),
     )
 }
 

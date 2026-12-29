@@ -271,6 +271,7 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
             if step < STEPS
                 && ui
                     .add_enabled(can_next, theme::primary(format!("{}  ›", t.next)))
+                    .on_disabled_hover_text(if to_choose(app) { t.series_first } else { "" })
                     .clicked()
             {
                 app.next();
@@ -399,7 +400,8 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
                         .request_repaint_after(std::time::Duration::from_millis(250));
                 } else if let Some(r) = app.queue.running() {
                     // The queue runs in the background: what it does, here as everywhere.
-                    let mut what = format!("{}: {} – {}", t.queue_title, r.name, queue_step(t, &r.step));
+                    let mut what =
+                        format!("{}: {} – {}", t.queue_title, r.name, queue_step_words(t, &r.step));
                     if r.waiting > 0 {
                         what.push_str(&format!(" (+{})", r.waiting));
                     }
@@ -627,7 +629,8 @@ fn foreign_photos(app: &mut App, ui: &mut egui::Ui) {
         };
         mixed_lines.push(line.replace("{names}", &names(&these)));
     }
-    if !mixed_lines.is_empty() {
+    // (Asked for with the series there are, when these make one.)
+    if !mixed_lines.is_empty() && !p.proposal.ask {
         ui.add_space(6.0);
         for line in &mixed_lines {
             ui.label(RichText::new(line.as_str()).color(theme::WARN).size(12.5));
@@ -753,6 +756,13 @@ fn stray_photos(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
+/// Whether step 1 waits for one of the folder's series to be taken.
+fn to_choose(app: &App) -> bool {
+    app.project
+        .as_ref()
+        .is_some_and(|p| p.step == 1 && p.series_to_choose())
+}
+
 /// May the user go on from this step?
 fn can_go_on(app: &App) -> bool {
     let Some(p) = &app.project else { return false };
@@ -760,7 +770,7 @@ fn can_go_on(app: &App) -> bool {
         return false;
     }
     match p.step {
-        1 => p.seq.is_some(),
+        1 => p.seq.is_some() && !p.series_to_choose(),
         2 | 3 => p.analysis.is_some(),
         4 => true,
         5 => p.corrected.is_some(),
@@ -780,6 +790,28 @@ fn photos(app: &mut App, ui: &mut egui::Ui) {
     let (opened, beside_raws, camera) = (p.seq.is_some(), p.beside_raws, p.camera_data);
     let fps = p.fps;
     let video_len = p.video_seconds_text(app.lang);
+    // Several series and none taken yet: what would be said of all their photos together (an interval,
+    // pauses, a length) is true of none.
+    if p.series_to_choose() {
+        ui.horizontal_top(|ui| {
+            theme::card().show(ui, |ui| {
+                ui.set_width(330.0);
+                ui.vertical(|ui| unchosen(app, ui));
+            });
+            ui.add_space(12.0);
+            theme::card().show(ui, |ui| {
+                ui.set_max_width(760.0);
+                ui.vertical(|ui| {
+                    if let Some(note) = app.project.as_ref().and_then(|p| p.project_note.clone()) {
+                        ui.label(RichText::new(note).color(theme::WARN).size(12.5));
+                        ui.add_space(6.0);
+                    }
+                    choose_series(app, ui);
+                });
+            });
+        });
+        return;
+    }
     ui.horizontal_top(|ui| {
         theme::card().show(ui, |ui| {
             ui.set_width(330.0);
@@ -947,6 +979,36 @@ fn photos(app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
+/// Step 1's facts while one of several series is still to be taken: what the folder holds, and the way on
+/// with all its photos.
+fn unchosen(app: &mut App, ui: &mut egui::Ui) {
+    let t = app.lang.t();
+    let Some(p) = &app.project else { return };
+    let (n, series, opened) = (p.frames(), p.proposal.series.len(), p.seq.is_some());
+    ui.label(theme::title(t.sequence));
+    ui.add_space(6.0);
+    fact(ui, t.series_folder, &n.to_string());
+    fact(ui, t.series_count, &format!("{series}, {}", t.series_none_yet));
+    ui.add_space(14.0);
+    ui.add_enabled(false, theme::primary(t.start_analysis));
+    ui.label(RichText::new(t.series_first).color(theme::WARN).size(12.5));
+    ui.add_space(6.0);
+    let idle = opened && app.task.is_none();
+    if ui
+        .add_enabled(idle, theme::secondary(with_n(t.series_anyway, n)))
+        .clicked()
+    {
+        app.take_all_series();
+    }
+    if ui
+        .add(egui::Button::new(theme::muted(t.choose_other)).frame(false))
+        .clicked()
+        && let Some(folder) = rfd::FileDialog::new().pick_folder()
+    {
+        app.open_folder(&folder);
+    }
+}
+
 /// Whether step 1 has hints on the series to show beside its pictures ([`series_hints`]).
 fn has_series_hints(app: &App) -> bool {
     app.project.as_ref().is_some_and(|p| {
@@ -957,6 +1019,8 @@ fn has_series_hints(app: &App) -> bool {
             || p.stray.lead > 0
             || p.stray.trail > 0
             || p.skip != (0, 0)
+            || p.series.is_some()
+            || p.proposal.ask
     })
 }
 
@@ -971,8 +1035,90 @@ fn series_hints(app: &mut App, ui: &mut egui::Ui, beside_raws: usize) {
         ui.label(theme::small(with_n(t.raw_jpeg_note, beside_raws)));
         ui.add_space(6.0);
     }
+    choose_series(app, ui);
     foreign_photos(app, ui);
     stray_photos(app, ui);
+}
+
+/// A folder of several series: each with a picture, when it was taken and how many photos it has, one
+/// to be taken; and the single photos that are in none.
+fn choose_series(app: &mut App, ui: &mut egui::Ui) {
+    let t = app.lang.t();
+    let lang = app.lang;
+    let Some(p) = &app.project else { return };
+    if p.proposal.series.is_empty() || !(p.proposal.ask || p.series.is_some()) {
+        return;
+    }
+    let (idle, taken) = (app.task.is_none(), p.series.as_ref().map(|s| s.0.clone()));
+    let mut chosen = None;
+    ui.label(RichText::new(t.series_title).strong());
+    ui.label(theme::small(crate::text::counted(
+        [t.series_one, t.series_many],
+        p.proposal.series.len(),
+    )));
+    ui.add_space(6.0);
+    egui::ScrollArea::vertical()
+        .id_salt("series")
+        // On top while none is taken: as much as the window has; below the pictures as before.
+        .max_height(if p.series_to_choose() {
+            (ui.available_height() - 90.0).max(330.0)
+        } else {
+            330.0
+        })
+        .show(ui, |ui| {
+            for (i, s) in p.proposal.series.iter().enumerate() {
+                let own = taken.as_deref() == Some(s.key().as_str());
+                ui.horizontal(|ui| {
+                    let size = Vec2::new(96.0, 64.0);
+                    let tex = p.series_pictures.get(i).and_then(Option::as_ref);
+                    picture(ui, tex, size, None);
+                    ui.vertical(|ui| {
+                        ui.set_min_width(330.0);
+                        ui.label(RichText::new(crate::text::span(lang, s.from_ms, s.to_ms)).strong());
+                        ui.label(theme::small(
+                            crate::text::with_n(t.series_photos, s.files.len())
+                                .replace("{every}", &crate::text::pause(lang, s.interval_ms)),
+                        ));
+                        let mut gear: Vec<String> = Vec::new();
+                        gear.extend(s.camera.clone());
+                        gear.extend(
+                            s.focal_tenths
+                                .map(|f| format!("{} mm", crate::text::num(lang, f64::from(f) / 10.0, 0))),
+                        );
+                        gear.push(s.key());
+                        ui.label(theme::small(gear.join(" · ")));
+                    });
+                    if own {
+                        ui.label(RichText::new(t.series_taken).color(theme::GOOD));
+                    } else if ui.add_enabled(idle, egui::Button::new(t.series_take)).clicked() {
+                        chosen = Some(Some(i));
+                    }
+                });
+                ui.add_space(6.0);
+            }
+        });
+    if !p.proposal.singles.is_empty() {
+        let names: Vec<String> = p
+            .proposal
+            .singles
+            .iter()
+            .filter_map(|f| Some(f.file_name()?.to_string_lossy().into_owned()))
+            .collect();
+        ui.label(theme::small(
+            crate::text::counted([t.series_single, t.series_singles], names.len())
+                .replace("{names}", &crate::text::names_list(lang, &names)),
+        ));
+    }
+    if taken.is_some() {
+        ui.add_space(4.0);
+        if ui.add_enabled(idle, egui::Button::new(t.series_all)).clicked() {
+            chosen = Some(None);
+        }
+    }
+    ui.add_space(8.0);
+    if let Some(which) = chosen {
+        app.set_series(which);
+    }
 }
 
 fn fact(ui: &mut egui::Ui, label: &str, value: &str) {
@@ -2428,6 +2574,10 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
     let lens_profile = p.lens.1 == Some(true);
     // Dust the preview's corrections found while its removal is off: pointed out at its switch.
     let dust_seen = p.dust_known.filter(|n| *n > 0);
+    // The sun or moon held still: which frames miss it, once that was measured.
+    let disc_held = if p.finish.hold_disc { p.disc_held() } else { None };
+    let skip = p.skip;
+    let mut leave_out = None;
     let mut lens_vignette_to = None;
     let mut wb_smooth_to = None;
     // Whether the white balance smoothing acts on this series (the camera's white jumps).
@@ -2874,6 +3024,13 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
                         ui.checkbox(&mut f.subpixel, t.subpixel)
                             .on_hover_text(t.subpixel_tip);
                     });
+                    option(ui, t.hold_disc, t.hold_disc_detail, &mut f.hold_disc, |ui, _| {
+                        ui.label(theme::small(t.hold_disc_how));
+                        ui.label(theme::small(t.hold_disc_without));
+                        if let Some(h) = &disc_held {
+                            leave_out = disc_cut(ui, t, h, !busy);
+                        }
+                    });
                     if let Some(n) = dust_seen.filter(|_| !f.dust) {
                         ui.label(
                             RichText::new(crate::text::counted(t.dust_seen, n))
@@ -2906,7 +3063,35 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
                     } else if f.tween == 0 {
                         f.tween = 1;
                     }
+                    let mut fading = f.fade_in > 0.0 || f.fade_out > 0.0;
+                    option(ui, t.fade, t.fade_detail, &mut fading, |ui, _| {
+                        if f.fade_in <= 0.0 && f.fade_out <= 0.0 {
+                            f.fade_out = 2.0;
+                        }
+                        ui.horizontal_wrapped(|ui| fades(ui, lang, &mut f.fade_in, &mut f.fade_out));
+                    });
+                    if !fading {
+                        (f.fade_in, f.fade_out) = (0.0, 0.0);
+                    }
                     option(ui, t.denoise, t.denoise_detail, &mut f.denoise, |_, _| {});
+                    option(
+                        ui,
+                        t.light_trails,
+                        t.light_trails_detail,
+                        &mut f.remove_trails,
+                        |ui, _| {
+                            ui.checkbox(&mut f.remove_single_trails, t.single_trails)
+                                .on_hover_text(t.single_trails_tip);
+                            ui.label(theme::small(if f.remove_single_trails {
+                                t.single_trails_go
+                            } else {
+                                t.single_trails_stay
+                            }));
+                        },
+                    );
+                    option(ui, t.birds, t.birds_detail, &mut f.remove_birds, |ui, _| {
+                        ui.label(theme::small(t.birds_only_sky));
+                    });
                     let mut night = f.light_pollution || f.reduce_stars.is_some() || f.trails.is_some();
                     option(ui, t.night_sky, t.night_sky_detail, &mut night, |ui, on| {
                         if !on {
@@ -3037,6 +3222,10 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
                 });
             });
         });
+    if let Some((a, b)) = leave_out {
+        app.set_skip((skip.0 + a, skip.1 + b));
+        return;
+    }
     if let Some(on) = lens_vignette_to {
         app.set_lens_vignette(on);
     }
@@ -3737,6 +3926,8 @@ fn export(app: &mut App, ui: &mut egui::Ui) {
     let mut verify = false;
     let mut to_keyframes = false;
     let mut turn_dust_on = false;
+    let mut to_film = false;
+    let mut film_click = FilmClick::None;
     let app_idle = app.task.is_none();
     let mut clicks = QueueClicks::default();
     let status = task_status(app);
@@ -3893,7 +4084,17 @@ fn export(app: &mut App, ui: &mut egui::Ui) {
             };
             if let Some(source) = source {
                 let ((w, h), ..) = p.format();
-                let zoom = p.camera.framing().map_or(1.0, |m| m.max_zoom());
+                // Held still, the sun or the moon leaves only a part of the photo; the camera rests then.
+                let held = if p.finish.hold_disc { p.disc_held() } else { None };
+                let zoom = held.as_ref().map_or_else(
+                    || {
+                        p.camera
+                            .framing()
+                            .filter(|_| !p.finish.hold_disc)
+                            .map_or(1.0, |m| m.max_zoom())
+                    },
+                    |h| h.zoom,
+                );
                 let f = lapsewerk_studio::upscale(source, (w, h), zoom);
                 if f > 1.05 {
                     ui.label(
@@ -3911,7 +4112,13 @@ fn export(app: &mut App, ui: &mut egui::Ui) {
                                             t.upscale_hint
                                         },
                                         // Only when the camera move zooms in (step 4).
-                                        if zoom > 1.01 { t.upscale_zoom_hint } else { "" }
+                                        if held.is_some() {
+                                            t.upscale_disc_hint
+                                        } else if zoom > 1.01 {
+                                            t.upscale_zoom_hint
+                                        } else {
+                                            ""
+                                        }
                                     ),
                                 ),
                         )
@@ -4458,6 +4665,14 @@ fn export(app: &mut App, ui: &mut egui::Ui) {
                             to_keyframes = true;
                         }
                     }
+                    // What the sky's clean-up changed, with the frames' numbers.
+                    for note in p
+                        .export_notes
+                        .iter()
+                        .filter_map(|n| crate::text::export_note(lang, n))
+                    {
+                        ui.label(theme::small(note));
+                    }
                     if !p.skipped_names.is_empty() {
                         ui.label(
                             RichText::new(
@@ -4653,6 +4868,7 @@ fn export(app: &mut App, ui: &mut egui::Ui) {
                         let replace = if p.sequence { t.replace_frames } else { t.export };
                         if ui.add(theme::secondary(replace)).clicked() {
                             p.ask_overwrite = false;
+                            p.replace_ok = true;
                             start = true;
                         }
                         if ui.add(theme::secondary(t.cancel)).clicked() {
@@ -4721,7 +4937,19 @@ fn export(app: &mut App, ui: &mut egui::Ui) {
                             queue = true;
                         }
                     });
+                    if ui
+                        .add_enabled(has_cli, theme::secondary(t.film_add))
+                        .on_hover_text(t.film_add_tip)
+                        .on_disabled_hover_text(t.queue_no_cli)
+                        .clicked()
+                    {
+                        to_film = true;
+                    }
                 }
+            }
+            if !app.queue.film.scenes.is_empty() {
+                ui.add_space(16.0);
+                film_click = film_ui(&mut app.queue.film, app.lang, ui);
             }
             if !app_queue_empty {
                 ui.add_space(16.0);
@@ -4734,6 +4962,10 @@ fn export(app: &mut App, ui: &mut egui::Ui) {
     if queue {
         app.queue_export();
     }
+    if to_film {
+        app.add_to_film();
+    }
+    film_click.apply(app);
     if verify {
         app.start_verify();
     }
@@ -4755,6 +4987,175 @@ fn queue_step(t: &Texts, step: &str) -> &'static str {
         "dust" => t.queue_step_dust,
         "rendered" => t.queue_step_render,
         _ => t.queue_step_start,
+    }
+}
+
+/// As [`queue_step`]; of a film with the series it is at ("2/3 rendered").
+fn queue_step_words(t: &Texts, step: &str) -> String {
+    match step.split_once(' ') {
+        Some((k, step)) => format!("{} {k}: {}", t.film_series, queue_step(t, step)),
+        None => queue_step(t, step).to_owned(),
+    }
+}
+
+/// What was clicked in the film card.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum FilmClick {
+    #[default]
+    None,
+    Make,
+    Clear,
+}
+
+impl FilmClick {
+    pub fn apply(self, app: &mut App) {
+        match self {
+            Self::None => {}
+            Self::Make => app.queue_film(),
+            Self::Clear => app.queue.film = crate::queue::FilmPlan::default(),
+        }
+    }
+}
+
+/// Several series put together to one film: their order, the transition and the fades.
+pub fn film_ui(plan: &mut crate::queue::FilmPlan, lang: crate::text::Lang, ui: &mut egui::Ui) -> FilmClick {
+    let t = lang.t();
+    let mut click = FilmClick::None;
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(theme::title(t.film_title));
+        ui.label(theme::small(t.film_hint));
+        ui.add_space(6.0);
+        let n = plan.scenes.len();
+        let mut swap = None;
+        let mut remove = None;
+        for (i, s) in plan.scenes.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{}.", i + 1)).strong());
+                if ui
+                    .add_enabled(i > 0, egui::Button::new("⏶").small())
+                    .on_hover_text(t.film_earlier)
+                    .clicked()
+                {
+                    swap = Some(i - 1);
+                }
+                if ui
+                    .add_enabled(i + 1 < n, egui::Button::new("⏷").small())
+                    .on_hover_text(t.film_later)
+                    .clicked()
+                {
+                    swap = Some(i);
+                }
+                ui.label(&s.name).on_hover_text(s.folder.display().to_string());
+                ui.label(theme::muted(format!(
+                    "{} s",
+                    crate::text::num(lang, s.seconds, 1)
+                )));
+                if ui.small_button(t.queue_remove).clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = swap {
+            plan.scenes.swap(i, i + 1);
+        }
+        if let Some(i) = remove {
+            plan.scenes.remove(i);
+        }
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(t.film_between);
+            let mut soft = plan.transition > 0.0;
+            ui.selectable_value(&mut soft, false, t.film_cut);
+            ui.selectable_value(&mut soft, true, t.film_soft);
+            if soft {
+                let mut s = if plan.transition > 0.0 {
+                    plan.transition
+                } else {
+                    1.0
+                };
+                ui.add(theme::localized(egui::Slider::new(&mut s, 0.2..=5.0), lang, 1).suffix(" s"));
+                plan.transition = s;
+            } else {
+                plan.transition = 0.0;
+            }
+        });
+        ui.horizontal_wrapped(|ui| fades(ui, lang, &mut plan.fade_in, &mut plan.fade_out));
+        ui.horizontal(|ui| {
+            ui.label(t.film_name);
+            ui.add(egui::TextEdit::singleline(&mut plan.name).desired_width(220.0));
+            if !plan.sequence {
+                ui.label(".mov");
+            }
+        });
+        ui.label(theme::small(
+            t.film_length
+                .replace("{s}", &crate::text::num(lang, plan.seconds(), 1))
+                .replace("{out}", &plan.out().display().to_string()),
+        ));
+        ui.label(theme::small(t.film_first_rules));
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(plan.scenes.len() > 1, theme::primary(t.film_make))
+                .on_disabled_hover_text(t.film_two)
+                .clicked()
+            {
+                click = FilmClick::Make;
+            }
+            if ui.add(theme::secondary(t.film_clear)).clicked() {
+                click = FilmClick::Clear;
+            }
+        });
+        if plan.scenes.len() == 1 {
+            ui.label(theme::small(t.film_two));
+        }
+    });
+    click
+}
+
+/// The frames the sun or the moon is not whole in, and the button that leaves them out where they are at
+/// the start or the end: how many of each.
+fn disc_cut(
+    ui: &mut egui::Ui,
+    t: &Texts,
+    held: &lapsewerk_core::disc::Held,
+    idle: bool,
+) -> Option<(usize, usize)> {
+    if held.cut.is_empty() {
+        return None;
+    }
+    ui.label(
+        RichText::new(with_n(t.disc_cut, crate::text::frames_list(&held.cut)))
+            .color(theme::WARN)
+            .size(12.5),
+    );
+    let (a, b) = held.ends();
+    let words = match (a, b) {
+        (0, 0) => return None,
+        (_, 0) => t.disc_leave_out[0],
+        (0, _) => t.disc_leave_out[1],
+        _ => t.disc_leave_out[2],
+    }
+    .replace("{a}", &a.to_string())
+    .replace("{b}", &b.to_string());
+    ui.add_enabled(idle, theme::secondary(words))
+        .clicked()
+        .then_some((a, b))
+}
+
+/// The fades at a video's start and end: each a switch and its seconds.
+fn fades(ui: &mut egui::Ui, lang: crate::text::Lang, start: &mut f32, end: &mut f32) {
+    let t = lang.t();
+    for (name, secs) in [(t.fade_in, start), (t.fade_out, end)] {
+        let mut on = *secs > 0.0;
+        ui.checkbox(&mut on, name);
+        if on {
+            let mut s = if *secs > 0.0 { *secs } else { 2.0 };
+            ui.add(theme::localized(egui::Slider::new(&mut s, 0.2..=10.0), lang, 1).suffix(" s"));
+            *secs = (s * 10.0).round() / 10.0;
+        } else {
+            *secs = 0.0;
+        }
     }
 }
 
@@ -4792,6 +5193,14 @@ impl QueueClicks {
 
 /// The render queue (start page): what runs, what waits, what ended; stop, remove, clear.
 pub fn queue_card(app: &mut App, ui: &mut egui::Ui) {
+    if !app.queue.film.scenes.is_empty() {
+        let click = film_ui(&mut app.queue.film, app.lang, ui);
+        click.apply(app);
+        ui.add_space(12.0);
+    }
+    if app.queue.jobs.is_empty() {
+        return;
+    }
     let clicks = queue_ui(&app.queue, app.lang, ui);
     clicks.apply(&mut app.queue);
 }
@@ -4862,7 +5271,7 @@ pub fn queue_ui(queue: &crate::queue::Queue, lang: crate::text::Lang, ui: &mut e
                     }
                     State::Running(step, f) => {
                         // The words beside the bar (inside a narrow one they were cut off).
-                        let what = queue_step(t, step);
+                        let what = queue_step_words(t, step);
                         ui.add(egui::ProgressBar::new(*f).desired_width(120.0));
                         ui.label(theme::small(format!("{what} {:.0} %", f * 100.0)));
                         if ui.small_button(t.cancel).clicked() {
@@ -4893,7 +5302,7 @@ pub fn queue_ui(queue: &crate::queue::Queue, lang: crate::text::Lang, ui: &mut e
                         // Frames there: go on with them (not when they are of another format);
                         // or start again, replacing them.
                         let other_format = matches!(&j.state, State::Failed(e) if e.contains("another file format") || e.contains("frames already"));
-                        if j.out.is_dir() && !other_format && ui.small_button(t.queue_resume).clicked() {
+                        if j.out.is_dir() && !j.film && !other_format && ui.small_button(t.queue_resume).clicked() {
                             again = Some((i, false));
                         }
                         if ui.small_button(t.queue_replace).clicked() {
@@ -4905,6 +5314,18 @@ pub fn queue_ui(queue: &crate::queue::Queue, lang: crate::text::Lang, ui: &mut e
                     }
                 }
             });
+            // What it changed, as step 6 says of an export of its own.
+            if j.state == State::Done {
+                for (series, note) in &j.notes {
+                    if let Some(text) = crate::text::export_note(lang, note) {
+                        ui.label(theme::small(if series.is_empty() {
+                            text
+                        } else {
+                            format!("{} {series}: {text}", t.film_series)
+                        }));
+                    }
+                }
+            }
             ui.add_space(4.0);
         }
     });

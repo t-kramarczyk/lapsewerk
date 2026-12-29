@@ -273,6 +273,7 @@ pub struct Texts {
     pub subpixel_tip: &'static str,
     pub sequence_word: &'static str,
     pub upscale_warning: &'static str,
+    pub upscale_disc_hint: &'static str,
     pub upscale_hint: &'static str,
     pub upscale_zoom_hint: &'static str,
     pub upscale_hint_smallest: &'static str,
@@ -539,6 +540,59 @@ pub struct Texts {
     pub smooth_motion_detail: &'static str,
     pub denoise: &'static str,
     pub denoise_detail: &'static str,
+    pub light_trails: &'static str,
+    pub light_trails_detail: &'static str,
+    pub single_trails: &'static str,
+    pub single_trails_tip: &'static str,
+    pub single_trails_go: &'static str,
+    pub single_trails_stay: &'static str,
+    pub birds: &'static str,
+    pub birds_detail: &'static str,
+    pub birds_only_sky: &'static str,
+    pub fade: &'static str,
+    pub fade_detail: &'static str,
+    pub fade_in: &'static str,
+    pub fade_out: &'static str,
+    pub film_title: &'static str,
+    pub film_hint: &'static str,
+    pub film_series: &'static str,
+    pub film_earlier: &'static str,
+    pub film_later: &'static str,
+    pub film_between: &'static str,
+    pub film_cut: &'static str,
+    pub film_soft: &'static str,
+    pub film_name: &'static str,
+    pub film_length: &'static str,
+    pub film_first_rules: &'static str,
+    pub film_make: &'static str,
+    pub film_two: &'static str,
+    pub film_clear: &'static str,
+    pub film_add: &'static str,
+    pub film_add_tip: &'static str,
+    pub film_added: &'static str,
+    pub film_there: &'static str,
+    pub series_title: &'static str,
+    pub series_one: &'static str,
+    pub series_many: &'static str,
+    pub series_photos: &'static str,
+    pub series_take: &'static str,
+    pub series_taken: &'static str,
+    pub series_all: &'static str,
+    pub series_single: &'static str,
+    pub series_singles: &'static str,
+    pub series_gone: &'static str,
+    pub series_anyway: &'static str,
+    pub series_first: &'static str,
+    pub series_none_yet: &'static str,
+    pub series_folder: &'static str,
+    pub series_count: &'static str,
+    /// The first photos left out, the last, and both ({a}, {b}).
+    pub disc_leave_out: [&'static str; 3],
+    pub disc_cut: &'static str,
+    pub hold_disc: &'static str,
+    pub hold_disc_detail: &'static str,
+    pub hold_disc_how: &'static str,
+    pub hold_disc_without: &'static str,
     pub night_sky: &'static str,
     pub night_sky_detail: &'static str,
     pub light_pollution: &'static str,
@@ -593,6 +647,8 @@ pub struct Texts {
     pub change: &'static str,
     pub export: &'static str,
     pub export_done: &'static str,
+    /// Another file took the name meanwhile and was kept.
+    pub export_beside: &'static str,
     pub export_again: &'static str,
     pub frames_with_gaps: &'static str,
     /// The number of frames' label in step 1 (a heading word, where `frames` goes inside a sentence).
@@ -783,12 +839,12 @@ pub static DE: Texts = Texts {
     help: "?",
     help_tip: "Hilfe zu diesem Schritt (F1)",
     help_steps: [
-        "Wähle den Ordner mit den Fotos deiner Serie (oder zieh ihn ins Fenster). Lapsewerk nimmt bei RAW+JPEG automatisch die RAWs. Hier siehst du, wie viele Bilder es sind, das Intervall und ob die Kamera Bilder ausgelassen hat.\n\nWeiter geht es mit „Analyse starten“.",
+        "Wähle den Ordner mit den Fotos deiner Serie (oder zieh ihn ins Fenster). Lapsewerk nimmt bei RAW+JPEG automatisch die RAWs. Hier siehst du, wie viele Bilder es sind, das Intervall und ob die Kamera Bilder ausgelassen hat.\n\nLiegen mehrere Serien im Ordner, zeigt Lapsewerk sie mit Bild und Uhrzeit: Nimm eine davon. Jede behält ihre eigenen Einstellungen, und du kannst später hier zu einer anderen wechseln.\n\nWeiter geht es mit „Analyse starten“.",
         "Lapsewerk misst jedes Bild: Wie stark flackert es? Hat die Kamera die Belichtung in Sprüngen nachgeregelt? Wie stark ändert sich das Licht (z. B. Sonnenuntergang)?\n\nDie Kurve zeigt die Helligkeit: grau wie aufgenommen, orange wie im Video, blau das Licht der Szene (wie hell es draußen wirklich war, ohne die Belichtung der Kamera: bei gleich hellen Bildern sinkt es, wenn die Kamera länger belichtet). Klick in die Kurve, um ein Bild anzusehen.\n\nUnter „Hinweise“ stehen Blitze, Scheinwerfer, ausgebrannte Lichter und Lücken. Blitze werden durch Nachbarbilder ersetzt, Lücken gefüllt – du kannst beides abschalten.",
         "Lege an den vorgeschlagenen Stellen Keyframes an („Vorschläge als Keyframes anlegen“) und stelle sie ein. Zuerst die Grundeinstellungen: Belichtung, Weißabgleich, Kontrast. Die Belichtungssprünge der Kamera gleicht Lapsewerk selbst aus – stelle nur ein, wie es aussehen soll.\n\nMasken wirken auf einen Teil des Bildes: Verlauf für den Himmel, Radial um die Sonne, Pinsel für Gebäude. Mit „Auf andere übertragen …“ kopierst du z. B. Schärfe und Farben auf alle Keyframes.\n\nGespeichert wird mit „Keyframe speichern“ und, was noch offen ist, beim Weitergehen von selbst.",
-        "Die Voreinstellungen passen meistens.\n\n• Tag ↔ Nacht: wie viel vom echten Lichtwechsel bleibt (10 % wirkt natürlich).\n• Schwarz bleibt schwarz: aufgehellte Nachtbilder werden nicht flau.\n• Helligkeit von Hand formen: Punkte auf der Kurve machen das Video dort heller oder dunkler.\n• Verwacklung, Staub, Rauschen: einschalten, wenn nötig.\n• Randabdunklung ausgleichen (nur mit Objektivprofil): hellt die Ecken auf; nachts lieber aus.\n• Video nachschärfen: Kanten klarer, Regler von leicht bis kräftig; von Tag bis Nacht zur Nacht hin auf ein Drittel abgeschwächt, bei Nachtserien von selbst aus.\n• Farbprofil: im Zweifel der Kamera-Look. Das Profil einer Raw-Software nur, wenn deine Keyframes damit bearbeitet wurden (die App sagt es dir dann). Ein Profil kann Helligkeit und Farben etwas anders wirken lassen; bei manchen Kameras ist es noch nicht abgeglichen und wirkt dunkler. Ein Sternenhimmel wird damit rötlicher und rauschiger. Den Namen aus der Profildatei zeigt der Tooltip.\n\nUnter „Bildausschnitt und Kamerafahrt“ lässt du die Kamera langsam heranzoomen oder schwenken.",
+        "Die Voreinstellungen passen meistens.\n\n• Tag ↔ Nacht: wie viel vom echten Lichtwechsel bleibt (10 % wirkt natürlich).\n• Schwarz bleibt schwarz: aufgehellte Nachtbilder werden nicht flau.\n• Helligkeit von Hand formen: Punkte auf der Kurve machen das Video dort heller oder dunkler.\n• Verwacklung, Staub, Rauschen: einschalten, wenn nötig.\n• Randabdunklung ausgleichen (nur mit Objektivprofil): hellt die Ecken auf; nachts lieber aus.\n• Video nachschärfen: Kanten klarer, Regler von leicht bis kräftig; von Tag bis Nacht zur Nacht hin auf ein Drittel abgeschwächt, bei Nachtserien von selbst aus.\n• Farbprofil: im Zweifel der Kamera-Look. Das Profil einer Raw-Software nur, wenn deine Keyframes damit bearbeitet wurden (die App sagt es dir dann). Ein Profil kann Helligkeit und Farben etwas anders wirken lassen; bei manchen Kameras ist es noch nicht abgeglichen und wirkt dunkler. Ein Sternenhimmel wird damit rötlicher und rauschiger. Den Namen aus der Profildatei zeigt der Tooltip.\n• Flugzeuge und Satelliten entfernen: nimmt Lichtspuren aus dem Nachthimmel. Sternschnuppen bleiben fast immer stehen.\n• Vögel und Insekten entfernen (in Erprobung): nimmt kleine dunkle Punkte aus dem hellen Himmel.\n• Sonne oder Mond ruhig halten (in Erprobung): Die Scheibe bleibt im Video an einem Platz, auch bei einer Finsternis. Das Video zeigt dafür einen kleineren Teil des Fotos.\n• Ein- und Ausblenden: Der Film kommt aus dem Schwarz oder endet darin.\n\nUnter „Bildausschnitt und Kamerafahrt“ lässt du die Kamera langsam heranzoomen oder schwenken.",
         "Spiel das Video ab, vergleiche vorher/nachher mit dem Schieber oder geh Bild für Bild durch (Pfeiltasten). Ein auffälliges Bild kannst du hier von Hand ersetzen lassen.\n\n„Probevideo“ rechnet schnell ein kleines Video mit allen Effekten – gut, um vor dem langen Export alles zu prüfen.",
-        "Wähle das Format: 4K für den Schnitt, 4K oder Full HD zum Ansehen und Teilen, Hochkant für das Handy (als Videodatei am Mac: ProRes für den Schnitt, sonst HEVC). Die Bildrate bestimmt die Länge (25 Bilder = 1 Sekunde).\n\n„Video erstellen“ (bzw. „Bilder erstellen“ bei einer Bildfolge) rendert jedes Bild in voller Qualität. Abbrechen geht jederzeit: ein halbes Video wird gelöscht, schon fertige Bilder einer Bildfolge bleiben, und „Fortsetzen“ macht dort weiter. „Lieferung prüfen“ liest jedes Bild einer Bildfolge und vergleicht es mit seiner Prüfsumme (nach einer Kopie auf ein NAS oder einen Stick); geänderte oder fehlende Bilder macht „Fortsetzen“ neu.\n\n„In die Warteschlange“ rechnet im Hintergrund, während du an diesem oder einem anderen Projekt weiterarbeitest; unten siehst du Fortschritt und Restzeit. Vor dem Start prüft Lapsewerk, ob der Platz reicht.",
+        "Wähle das Format: 4K für den Schnitt, 4K oder Full HD zum Ansehen und Teilen, Hochkant für das Handy (als Videodatei am Mac: ProRes für den Schnitt, sonst HEVC). Die Bildrate bestimmt die Länge (25 Bilder = 1 Sekunde).\n\n„Video erstellen“ (bzw. „Bilder erstellen“ bei einer Bildfolge) rendert jedes Bild in voller Qualität. Abbrechen geht jederzeit: ein halbes Video wird gelöscht, schon fertige Bilder einer Bildfolge bleiben, und „Fortsetzen“ macht dort weiter. „Lieferung prüfen“ liest jedes Bild einer Bildfolge und vergleicht es mit seiner Prüfsumme (nach einer Kopie auf ein NAS oder einen Stick); geänderte oder fehlende Bilder macht „Fortsetzen“ neu.\n\n„In die Warteschlange“ rechnet im Hintergrund, während du an diesem oder einem anderen Projekt weiterarbeitest; unten siehst du Fortschritt und Restzeit. Vor dem Start prüft Lapsewerk, ob der Platz reicht.\n\n„Zum gemeinsamen Film hinzufügen“ sammelt mehrere Serien für einen Film: Öffne sie nacheinander und füge jede hier hinzu. Unten legst du die Reihenfolge fest, harten Schnitt oder weichen Übergang, Ein- und Ausblenden, und startest den Film.",
     ],
     help_shooting_title: "Tipps für die Aufnahme",
     help_shooting: "An der Kamera: manuell oder Zeitautomatik mit fester ISO, Weißabgleich fest (nicht Auto), RAW. Intervall: 2–5 s für Wolken, 10–30 s für Sonnenuntergang und Sterne. Mindestens 250 Bilder für 10 Sekunden Video. Stativ fest, Bildstabilisator aus, Autofokus aus.",
@@ -937,6 +993,7 @@ pub static DE: Texts = Texts {
     subpixel_tip: "Noch ruhiger, das Bild wird dabei minimal weicher. Für sehr ruhige Motive in 4K; kleinere Videos verschiebt Lapsewerk von selbst so fein.",
     sequence_word: "Ordner mit {fmt}-Bildern",
     upscale_warning: "Deine Fotos ({size}) sind kleiner als dieses Video: sie werden {f}-fach vergrößert und wirken weicher. {hint}",
+    upscale_disc_hint: " Vom Foto ist nur der Teil zu sehen, in dem Sonne oder Mond ruhig stehen (Schritt 4).",
     upscale_hint: "Eine kleinere Größe wählen.",
     upscale_zoom_hint: " Weniger Zoom in der Kamerafahrt (Schritt 4) hilft auch.",
     upscale_hint_smallest: "Full HD ist schon die kleinste Größe – das Video wird trotzdem gut, nur nicht ganz so scharf.",
@@ -1220,6 +1277,62 @@ pub static DE: Texts = Texts {
     smooth_motion_detail: "Mischt Nachbarbilder – Wolken und Autos wirken weicher.",
     denoise: "Rauschen entfernen",
     denoise_detail: "Mittelt ruhige Bildteile über mehrere Bilder. Gut für Nacht.",
+    light_trails: "Flugzeuge und Satelliten entfernen",
+    light_trails_detail: "Nimmt Lichtspuren aus dem Nachthimmel. Nur die Spur selbst wird ersetzt, aus den Bildern davor und danach.",
+    single_trails: "Auch Spuren, die nur in einem Bild zu sehen sind",
+    single_trails_tip: "Flugzeuge und Satelliten ziehen meist durch mehrere Bilder. Eine Spur in nur einem Bild kann eine Sternschnuppe sein.",
+    single_trails_go: "Achtung: So verschwinden auch Sternschnuppen.",
+    single_trails_stay: "Sternschnuppen bleiben fast immer stehen: Eine Spur in nur einem Bild wird nicht angefasst. Welche Bilder geändert wurden, steht nach dem Export in Schritt 6, bei der Warteschlange unter dem fertigen Auftrag.",
+    birds: "Vögel und Insekten entfernen",
+    birds_detail: "Nimmt kleine dunkle Punkte aus dem hellen Himmel, die nur in einem Bild an dieser Stelle sind. In Erprobung.",
+    birds_only_sky: "Nur am freien Himmel. Vor Wolkenkanten, Bäumen und Häusern bleibt alles, wie es ist. Welche Bilder geändert wurden, steht nach dem Export in Schritt 6, bei der Warteschlange unter dem fertigen Auftrag.",
+    fade: "Ein- und Ausblenden",
+    fade_detail: "Der Film kommt aus dem Schwarz oder endet im Schwarz.",
+    fade_in: "Einblenden",
+    fade_out: "Ausblenden",
+    film_title: "Gemeinsamer Film",
+    film_hint: "Diese Serien laufen in einem Film hintereinander. Jede behält ihre eigenen Einstellungen, so wie sie beim Hinzufügen waren.",
+    film_series: "Serie",
+    film_earlier: "Früher",
+    film_later: "Später",
+    film_between: "Zwischen den Serien:",
+    film_cut: "harter Schnitt",
+    film_soft: "weicher Übergang",
+    film_name: "Name:",
+    film_length: "Länge etwa {s} s → {out}",
+    film_first_rules: "Größe, Bildrate, Format und HDR gelten für den ganzen Film und kommen von der ersten Serie. Einen gemeinsamen Film kann man nicht fortsetzen: Er entsteht in einem Durchgang.",
+    film_make: "Film in die Warteschlange",
+    film_two: "Für einen gemeinsamen Film braucht es mindestens zwei Serien. Öffne die nächste und füge sie hier in Schritt 6 hinzu.",
+    film_clear: "Liste leeren",
+    film_add: "Zum gemeinsamen Film hinzufügen",
+    film_add_tip: "Mehrere Serien hintereinander in einem Film: jede hier hinzufügen, dann unten den Film starten.",
+    film_added: "Zum gemeinsamen Film hinzugefügt.",
+    film_there: "Dort liegt schon ein Film mit diesem Namen. Gib dem Film einen anderen Namen.",
+    series_anyway: "Trotzdem alle {n} Fotos nehmen",
+    series_first: "Wähle zuerst rechts eine Serie. Dann geht es weiter.",
+    series_none_yet: "noch keine gewählt",
+    series_folder: "Fotos im Ordner",
+    series_count: "Serien",
+    disc_leave_out: [
+        "Die ersten {a} Fotos weglassen",
+        "Die letzten {b} Fotos weglassen",
+        "Die ersten {a} und die letzten {b} Fotos weglassen",
+    ],
+    disc_cut: "Die Scheibe ist nicht ganz im Foto (vom Rand angeschnitten oder außerhalb): Bild {n}. Dort steht sie nicht ruhig.",
+    series_title: "Mehrere Serien im Ordner",
+    series_one: "Im Ordner liegen eine Serie und einzelne Fotos. Wähle die Serie, wenn nur sie ins Video soll. Die anderen Fotos bleiben, wo sie sind: Nichts wird verschoben oder kopiert.",
+    series_many: "Im Ordner liegen anscheinend {n} Serien. Wähle eine aus; jede behält ihre eigenen Einstellungen. Die anderen Fotos bleiben, wo sie sind: Nichts wird verschoben oder kopiert.",
+    series_photos: "{n} Fotos, alle {every}",
+    series_take: "Diese Serie nehmen",
+    series_taken: "Gewählt",
+    series_all: "Alle Fotos des Ordners nehmen",
+    series_single: "1 Foto gehört zu keiner Serie: {names}",
+    series_singles: "{n} Fotos gehören zu keiner Serie: {names}",
+    series_gone: "Die Fotos der gewählten Serie sind nicht mehr im Ordner. Jetzt sind alle Fotos geladen.",
+    hold_disc: "Sonne oder Mond ruhig halten",
+    hold_disc_detail: "Für Sonnen- und Mondfinsternis, Mond und Sonne mit Teleobjektiv: Die Scheibe bleibt im Video an ihrem Platz. In Erprobung.",
+    hold_disc_how: "Lapsewerk sucht die Scheibe in jedem Foto, auch als Sichel. Verdecken Wolken sie, geht ihr Weg gleichmäßig weiter. Auch die Helligkeit wird nach der Scheibe geglättet, nicht nach dem ganzen Bild. Das Video zeigt nur den Teil des Fotos, den ihr Weg übrig lässt. Zu sehen ist das im Probevideo (Schritt 5) und im fertigen Video. Noch in Erprobung: mit echten Mondfotos geprüft, Finsternisse bisher nur mit künstlichen Bildern.",
+    hold_disc_without: "Solange das an ist, ruhen: Verwacklung ausgleichen, Kamerafahrt, Nachthimmel, Flugzeuge und Vögel entfernen.",
     night_sky: "Nachthimmel",
     night_sky_detail: "Für Sterne und Milchstraße.",
     light_pollution: "Lichtverschmutzung entfernen",
@@ -1276,6 +1389,7 @@ pub static DE: Texts = Texts {
     change: "Ändern …",
     export: "Video erstellen",
     export_done: "Fertig! Dein Video ist gespeichert.",
+    export_beside: "Fertig! Während des Rechnens kam eine andere Datei namens {there} dazu. Sie bleibt, dein Video heißt {name}.",
     export_again: "Erneut erstellen",
     frames_with_gaps: "{n} Fotos + {gaps} = {all}",
     frames_label: "Bilder",
@@ -1457,12 +1571,12 @@ pub static EN: Texts = Texts {
     help: "?",
     help_tip: "Help for this step (F1)",
     help_steps: [
-        "Choose the folder with the photos of your series (or drag it into the window). With RAW+JPEG, Lapsewerk takes the raws. Here you see how many photos there are, the interval and whether the camera skipped any.\n\nGo on with “Start analysis”.",
+        "Choose the folder with the photos of your series (or drag it into the window). With RAW+JPEG, Lapsewerk takes the raws. Here you see how many photos there are, the interval and whether the camera skipped any.\n\nIf the folder holds several series, Lapsewerk shows them with a picture and the time: take one. Each keeps its own settings, and you can change to another here later.\n\nGo on with “Start analysis”.",
         "Lapsewerk measures every frame: how much does it flicker? Did the camera change exposure in steps? How much does the light change (a sunset, say)?\n\nThe curve shows brightness: grey as shot, orange as in the video, blue the scene’s light (how bright it really was outside, without the camera’s exposure: with frames equally bright it falls when the camera exposes longer). Click into it to see a frame.\n\n“Hints” lists flashes, headlights, burnt-out highlights and gaps. Flashes are replaced by neighbouring frames, gaps filled – you can turn both off.",
         "Create keyframes at the suggested points (“Create the suggested keyframes”) and adjust them. Start with the basics: exposure, white balance, contrast. Lapsewerk evens out the camera’s exposure steps itself – just set how it should look.\n\nMasks act on part of the picture: a gradient for the sky, a radial around the sun, a brush for buildings. “Copy to others …” copies, say, sharpening and colours to every keyframe.\n\n“Save keyframe” saves; what is still open is saved when you move on.",
-        "The defaults fit most series.\n\n• Day ↔ night: how much of the real change of light stays (10 % looks natural).\n• Black stays black: brightened night frames do not go flat.\n• Shape the brightness by hand: points on the curve make the video brighter or darker there.\n• Shake, dust, noise: turn on when needed.\n• Even the lens's vignetting (only with a lens profile): brightens the corners; better off at night.\n• Sharpen the video: crisper edges, slider from light to strong; weakened to a third towards the night in a series from day into night, off by itself for night series.\n• Colour profile: when in doubt, the camera look. Take a raw software's profile only when your keyframes were edited with it (the app tells you then). A profile can make brightness and colours look a little different; for some cameras it is not matched yet and looks darker. A starry sky turns more reddish and noisier with it. The tooltip shows the name from the profile file.\n\nUnder “Framing and camera move” the camera can slowly zoom in or pan.",
+        "The defaults fit most series.\n\n• Day ↔ night: how much of the real change of light stays (10 % looks natural).\n• Black stays black: brightened night frames do not go flat.\n• Shape the brightness by hand: points on the curve make the video brighter or darker there.\n• Shake, dust, noise: turn on when needed.\n• Even the lens's vignetting (only with a lens profile): brightens the corners; better off at night.\n• Sharpen the video: crisper edges, slider from light to strong; weakened to a third towards the night in a series from day into night, off by itself for night series.\n• Colour profile: when in doubt, the camera look. Take a raw software's profile only when your keyframes were edited with it (the app tells you then). A profile can make brightness and colours look a little different; for some cameras it is not matched yet and looks darker. A starry sky turns more reddish and noisier with it. The tooltip shows the name from the profile file.\n• Remove aircraft and satellites: takes light trails out of the night sky. Meteors nearly always stay.\n• Remove birds and insects (still on trial): takes small dark things out of the bright sky.\n• Hold the sun or the moon still (still on trial): the disc keeps its place in the video, in an eclipse too. The video shows a smaller part of the photo for it.\n• Fade in and out: the video comes out of black or ends in it.\n\nUnder “Framing and camera move” the camera can slowly zoom in or pan.",
         "Play the video, compare before/after with the slider, or step through frame by frame (arrow keys). An odd frame can be replaced by hand here.\n\n“Test video” quickly makes a small video with every effect – good for checking before the long export.",
-        "Choose the format: 4K for editing, 4K or Full HD for watching and sharing, upright for phones (as a movie file on a Mac: ProRes for editing, HEVC otherwise). The frame rate sets the length (25 frames = 1 second).\n\n“Make the video” (“Make the frames” for a frame sequence) renders every frame at full quality. You can cancel at any time: a half-written movie is deleted, the frames of a sequence stay and “Resume” goes on from there. “Check delivery” reads every frame of a sequence and compares it with its checksum (after a copy to a NAS or a stick); “Resume” makes changed or missing frames again.\n\n“Add to queue” renders in the background while you go on with this or another project; progress and time left show at the bottom. Before it starts, Lapsewerk checks there is room.",
+        "Choose the format: 4K for editing, 4K or Full HD for watching and sharing, upright for phones (as a movie file on a Mac: ProRes for editing, HEVC otherwise). The frame rate sets the length (25 frames = 1 second).\n\n“Make the video” (“Make the frames” for a frame sequence) renders every frame at full quality. You can cancel at any time: a half-written movie is deleted, the frames of a sequence stay and “Resume” goes on from there. “Check delivery” reads every frame of a sequence and compares it with its checksum (after a copy to a NAS or a stick); “Resume” makes changed or missing frames again.\n\n“Add to queue” renders in the background while you go on with this or another project; progress and time left show at the bottom. Before it starts, Lapsewerk checks there is room.\n\n“Add to a film of several series” collects series for one film: open them one after the other and add each here. Below you set their order, a hard cut or a soft transition and the fades, and start the film.",
     ],
     help_shooting_title: "Tips for shooting",
     help_shooting: "On the camera: manual or aperture priority with fixed ISO, fixed white balance (not auto), raw. Interval: 2–5 s for clouds, 10–30 s for sunsets and stars. At least 250 photos for 10 seconds of video. A steady tripod, stabilisation off, autofocus off.",
@@ -1611,6 +1725,7 @@ pub static EN: Texts = Texts {
     subpixel_tip: "Steadier still, the picture gets a touch softer. For very calm scenes in 4K; smaller videos are shifted this finely by themselves.",
     sequence_word: "folder of {fmt} frames",
     upscale_warning: "Your photos ({size}) are smaller than this video: they are scaled up {f}× and look softer. {hint}",
+    upscale_disc_hint: " Only the part of the photo is shown in which the sun or the moon stays still (step 4).",
     upscale_hint: "Choose a smaller size.",
     upscale_zoom_hint: " Less zoom in the camera move (step 4) helps too.",
     upscale_hint_smallest: "Full HD is already the smallest size – the video still works, just a little softer.",
@@ -1890,6 +2005,62 @@ pub static EN: Texts = Texts {
     smooth_motion_detail: "Blends neighbouring frames – clouds and cars look softer.",
     denoise: "Remove noise",
     denoise_detail: "Averages still parts over several frames. Good for night.",
+    light_trails: "Remove aircraft and satellites",
+    light_trails_detail: "Takes light trails out of the night sky. Only the trail itself is replaced, from the frames before and after.",
+    single_trails: "Trails seen in one frame only, too",
+    single_trails_tip: "Aircraft and satellites mostly cross several frames. A trail in one frame only may be a meteor.",
+    single_trails_go: "Mind: meteors go too.",
+    single_trails_stay: "Meteors nearly always stay: a trail in one frame only is not touched. After the export, step 6 names the frames changed; for the queue they are under the finished job.",
+    birds: "Remove birds and insects",
+    birds_detail: "Takes small dark things out of the bright sky that are in that place in one frame only. Still on trial.",
+    birds_only_sky: "Only in the open sky. In front of cloud edges, trees and houses everything stays as it is. After the export, step 6 names the frames changed; for the queue they are under the finished job.",
+    fade: "Fade in and out",
+    fade_detail: "The video comes out of black or ends in black.",
+    fade_in: "Fade in",
+    fade_out: "Fade out",
+    film_title: "One film of several series",
+    film_hint: "These series play one after the other in one film. Each keeps its own settings, as they were when you added it.",
+    film_series: "Series",
+    film_earlier: "Earlier",
+    film_later: "Later",
+    film_between: "Between the series:",
+    film_cut: "hard cut",
+    film_soft: "soft transition",
+    film_name: "Name:",
+    film_length: "About {s} s long → {out}",
+    film_first_rules: "Size, frame rate, format and HDR count for the whole film and come from the first series. A film like this cannot be resumed: it is made in one go.",
+    film_make: "Add film to queue",
+    film_two: "A film needs at least two series. Open the next one and add it here in step 6.",
+    film_clear: "Clear list",
+    film_add: "Add to a film of several series",
+    film_add_tip: "Several series one after the other in one film: add each of them here, then start the film below.",
+    film_added: "Added to the film.",
+    film_there: "There is a film of this name already. Give the film another name.",
+    series_anyway: "Take all {n} photos anyway",
+    series_first: "First take a series on the right. Then you can go on.",
+    series_none_yet: "none taken yet",
+    series_folder: "Photos in the folder",
+    series_count: "Series",
+    disc_leave_out: [
+        "Leave out the first {a} photos",
+        "Leave out the last {b} photos",
+        "Leave out the first {a} and the last {b} photos",
+    ],
+    disc_cut: "The disc is not whole in the photo (cut by its edge, or outside): frame {n}. It is not still there.",
+    series_title: "Several series in this folder",
+    series_one: "The folder holds a series and single photos. Take the series if only that is to be in the video. The other photos stay where they are: nothing is moved or copied.",
+    series_many: "The folder seems to hold {n} series. Take one; each keeps its own settings. The other photos stay where they are: nothing is moved or copied.",
+    series_photos: "{n} photos, one every {every}",
+    series_take: "Take this series",
+    series_taken: "Taken",
+    series_all: "Take all of the folder’s photos",
+    series_single: "1 photo belongs to no series: {names}",
+    series_singles: "{n} photos belong to no series: {names}",
+    series_gone: "The photos of the series taken are no longer in the folder. All photos are loaded now.",
+    hold_disc: "Hold the sun or the moon still",
+    hold_disc_detail: "For eclipses, and for the moon or the sun through a long lens: the disc keeps its place in the video. Still on trial.",
+    hold_disc_how: "Lapsewerk looks for the disc in every photo, as a crescent too. Where clouds hide it, its way goes on evenly. The brightness is evened by the disc too, not by the whole picture. The video shows only the part of the photo that its way leaves free. The test video (step 5) and the finished video show it. Still on trial: checked with real photos of the moon, eclipses with made-up pictures only so far.",
+    hold_disc_without: "While this is on, these rest: camera shake, camera move, night sky, removing aircraft and birds.",
     night_sky: "Night sky",
     night_sky_detail: "For stars and the Milky Way.",
     light_pollution: "Remove light pollution",
@@ -1946,6 +2117,7 @@ pub static EN: Texts = Texts {
     change: "Change …",
     export: "Make the video",
     export_done: "Done! Your video is saved.",
+    export_beside: "Done! Another file named {there} appeared while your video was made. It is kept, your video is {name}.",
     export_again: "Make it again",
     frames_with_gaps: "{n} photos + {gaps} = {all}",
     frames_label: "Frames",
@@ -2150,6 +2322,22 @@ pub fn day(lang: Lang, (y, m, d): (i64, u32, u32)) -> String {
     {
         Some(month) => format!("{d} {month} {y}"),
         None => format!("{d:02}.{m:02}.{y}"),
+    }
+}
+
+/// When a series was taken (ms, camera clock): "12.09.2024, 20:15 – 04:10".
+#[must_use]
+pub fn span(lang: Lang, from: i64, to: i64) -> String {
+    let time = |ms: i64| {
+        let m = ms.div_euclid(60_000).rem_euclid(24 * 60);
+        format!("{:02}:{:02}", m / 60, m % 60)
+    };
+    let date = |ms: i64| day(lang, lapsewerk_core::sequence::day_of(ms));
+    // Over one midnight the times say it.
+    if to - from < 24 * 3_600_000 {
+        format!("{}, {} – {}", date(from), time(from), time(to))
+    } else {
+        format!("{}, {} – {}, {}", date(from), time(from), date(to), time(to))
     }
 }
 
@@ -2525,6 +2713,210 @@ pub fn reason(lang: Lang, e: &str) -> String {
 
 /// Where a thank-you goes (PayPal.me): shown after a finished export and in the help.
 pub const COFFEE_URL: &str = "https://paypal.me/TimKramarczyk";
+
+/// A line of the export's log about what was taken out of the sky, in the app's words; none for
+/// every other line.
+pub fn export_note(lang: Lang, line: &str) -> Option<String> {
+    let de = lang == Lang::De;
+    let first = |s: &str| s.split_whitespace().next().unwrap_or("0").to_owned();
+    let frames = |s: &str| -> String {
+        s.split_once("video frame(s): ")
+            .and_then(|(_, l)| l.split_once(" (from 1)"))
+            .map_or(String::new(), |(l, _)| l.to_owned())
+    };
+    if let Some(rest) = line.strip_prefix("light trails:") {
+        let (n, list) = (first(rest), frames(rest));
+        return Some(
+            match (rest.trim_start().starts_with("none"), rest.contains("left in")) {
+                (true, _) if de => "Flugzeuge und Satelliten: keine Lichtspuren gefunden.".to_owned(),
+                (true, _) => "Aircraft and satellites: no light trails found.".to_owned(),
+                (_, true) if de => {
+                    format!(
+                        "Stehen gelassen, weil nur in einem Bild zu sehen (vielleicht Sternschnuppen): {n}, in Bild {list}."
+                    )
+                }
+                (_, true) => {
+                    format!("Left in, as seen in one frame only (possibly meteors): {n}, in frame {list}.")
+                }
+                _ if de => format!("Lichtspuren entfernt: {n}, in Bild {list}."),
+                _ => format!("Light trails removed: {n}, in frame {list}."),
+            },
+        );
+    }
+    if let Some(rest) = line.strip_prefix("birds:") {
+        let (n, list) = (first(rest), frames(rest));
+        return Some(match rest.trim_start().starts_with("none") {
+            true if de => "Vögel und Insekten: keine gefunden.".to_owned(),
+            true => "Birds and insects: none found.".to_owned(),
+            false if de => format!("Vögel und Insekten entfernt: {n}, in Bild {list}."),
+            false => format!("Birds and insects removed: {n}, in frame {list}."),
+        });
+    }
+    if let Some(rest) = line.strip_prefix("hold disc:     found in ") {
+        // "57 of 60 frames, 212 px across in the video; 71 % of the photo's width shown"
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        let at = |k: usize| words.get(k).copied().unwrap_or("?");
+        let shown = rest
+            .split_once("; ")
+            .map_or("?", |(_, s)| s.split_whitespace().next().unwrap_or("?"));
+        return Some(if de {
+            format!(
+                "Sonne oder Mond ruhig gehalten: Scheibe in {} von {} Bildern gefunden. Das Video zeigt {shown} % der Fotobreite.",
+                at(0),
+                at(2)
+            )
+        } else {
+            format!(
+                "Sun or moon held still: the disc found in {} of {} frames. The video shows {shown} % of the photo’s width.",
+                at(0),
+                at(2)
+            )
+        });
+    }
+    if let Some(rest) = line.strip_prefix("hold disc:     the sun is covered whole in ") {
+        let known = rest.contains("less its way");
+        return Some(
+            match (known, de) {
+                (true, true) => {
+                    "Sonne ganz verdeckt: In diesen Bildern hält Lapsewerk sie über den Rand des Mondes fest."
+                }
+                (true, false) => "Sun covered whole: in these frames Lapsewerk holds it by the moon’s rim.",
+                (false, true) => {
+                    "Sonne ganz verdeckt: In diesen Bildern steht der Mond still, nicht die Sonne."
+                }
+                (false, false) => "Sun covered whole: in these frames the moon stays still, not the sun.",
+            }
+            .to_owned(),
+        );
+    }
+    if let Some(rest) = line.strip_prefix("hold disc:     stands at ") {
+        // "23 % from the left and 50 % from the top of the video (not at … as --position asks: …)"
+        let mut shares = rest
+            .split_whitespace()
+            .filter(|w| w.chars().all(|c| c.is_ascii_digit()));
+        let (x, y) = (shares.next().unwrap_or("?"), shares.next().unwrap_or("?"));
+        let moved = rest.contains("--position");
+        return Some(match (moved, de) {
+            (true, true) => format!(
+                "Die Scheibe steht bei {x} % von links und {y} % von oben, nicht an der gewünschten Stelle: Ihr Weg kommt dem Fotorand zu nah."
+            ),
+            (true, false) => format!(
+                "The disc stands {x} % from the left and {y} % from the top, not where asked for: its way comes too near the photo’s edge."
+            ),
+            (false, true) => format!("Die Scheibe steht bei {x} % von links und {y} % von oben."),
+            (false, false) => format!("The disc stands {x} % from the left and {y} % from the top."),
+        });
+    }
+    let list = |rest: &str| -> String {
+        rest.split_once('[')
+            .and_then(|(_, l)| l.split_once(']'))
+            .map_or_else(String::new, |(l, _)| l.to_owned())
+    };
+    if let Some(rest) = line.strip_prefix("hold disc:     not found for sure in ") {
+        return Some(if de {
+            format!(
+                "Scheibe nicht sicher gefunden (Wolken davor oder überstrahlt), ihr Weg wurde überbrückt: {} Bilder ({}).",
+                first(rest),
+                list(rest)
+            )
+        } else {
+            format!(
+                "Disc not found for sure (clouds before it, or burnt out), its way bridged: {} frames ({}).",
+                first(rest),
+                list(rest)
+            )
+        });
+    }
+    if let Some(rest) = line.strip_prefix("warning:       the disc is not whole in the photo in ") {
+        let ends = rest.contains("--skip-");
+        return Some(match (de, ends) {
+            (true, _) => format!(
+                "Die Scheibe ist nicht ganz im Foto, vom Rand angeschnitten oder außerhalb: Bild {}.{}",
+                list(rest),
+                if ends {
+                    " Besser weglassen: Der Knopf dafür steht in Schritt 4 unter „Sonne oder Mond ruhig halten“."
+                } else {
+                    ""
+                }
+            ),
+            (false, _) => format!(
+                "The disc is not whole in the photo, cut by its edge or outside: frame {}.{}",
+                list(rest),
+                if ends {
+                    " Better left out: the button for it is in step 4, under “Hold the sun or the moon still”."
+                } else {
+                    ""
+                }
+            ),
+        });
+    }
+    if line.starts_with("hold disc:     its own brightness is evened") {
+        let burnt = line.contains("burnt out in");
+        return burnt.then(|| {
+            if de {
+                format!(
+                    "Die Scheibe ist in Bild {} überstrahlt: Dort kann sie weiter heller aussehen.",
+                    list(line)
+                )
+            } else {
+                format!(
+                    "The disc is burnt out in frame {}: it can still look brighter there.",
+                    list(line)
+                )
+            }
+        });
+    }
+    if line.starts_with("warning:       the disc is burnt out in ") {
+        return Some(if de {
+            "Die Scheibe ist in den meisten Bildern überstrahlt: Geglättet wird die Helligkeit des ganzen Bildes, die Scheibe selbst kann flackern."
+                .to_owned()
+        } else {
+            "The disc is burnt out in most frames: the whole picture’s brightness is evened, the disc itself can flicker."
+                .to_owned()
+        });
+    }
+    if let Some(rest) = line.strip_prefix("note:          the part of the photo shown has ") {
+        // "812 pixels across for the video's 1920: a smaller video would be as sharp"
+        let n = first(rest);
+        return Some(if de {
+            format!(
+                "Der gezeigte Teil des Fotos ist nur {n} Pixel breit, weniger als das Video: Eine kleinere Größe wäre genauso scharf."
+            )
+        } else {
+            format!(
+                "The part of the photo shown is only {n} pixels across, fewer than the video: a smaller size would be as sharp."
+            )
+        });
+    }
+    if line.starts_with("warning:       no sun or moon found to hold still") {
+        return Some(if de {
+            "Keine Sonne und kein Mond gefunden: Das Video ist wie ohne „ruhig halten“.".to_owned()
+        } else {
+            "No sun or moon found: the video is as without holding it still.".to_owned()
+        });
+    }
+    if line.starts_with("warning:       the disc crosses too much of the photo") {
+        return Some(if de {
+            format!(
+                "Die Scheibe wandert zu weit durchs Foto: In Bild {} bleibt sie nicht ganz ruhig.",
+                list(line)
+            )
+        } else {
+            format!(
+                "The disc crosses too much of the photo: in frame {} it is not held quite still.",
+                list(line)
+            )
+        });
+    }
+    if line.starts_with("sky clean-up:  no sky") {
+        return Some(if de {
+            "Kein Himmel gefunden: Flugzeuge, Satelliten und Vögel sind noch im Film.".to_owned()
+        } else {
+            "No sky found: aircraft, satellites and birds are still in the video.".to_owned()
+        });
+    }
+    None
+}
 
 /// Frames (from 0) counted from 1, neighbours in runs: "3, 7-9, 12"; at most eight, then "…".
 #[must_use]

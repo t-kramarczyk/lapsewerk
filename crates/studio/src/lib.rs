@@ -7,10 +7,13 @@
 //! [`CANCELLED`], and a movie being written is deleted).
 
 pub mod cache;
+pub mod disc;
 pub mod dust;
 pub mod export;
+pub mod film;
 pub mod foreign;
 pub mod measure;
+pub mod series;
 pub mod stage;
 
 use std::path::{Path, PathBuf};
@@ -194,6 +197,8 @@ pub struct RenderArgs {
     pub base_look: bool,
     /// Stabilize (render 4 % larger and move the crop against the shake).
     pub stabilize: bool,
+    /// Hold the sun's or the moon's disc still ([`disc`]) at `position` of the video.
+    pub hold_disc: bool,
     /// Find and remove sensor dust.
     pub dust: bool,
     /// Frames blended into each frame (motion blur); 1: none.
@@ -202,6 +207,10 @@ pub struct RenderArgs {
     pub denoise: Option<lapsewerk_core::temporal::DenoiseParams>,
     /// Night sky: light pollution, star reduction, star trails.
     pub astro: stage::AstroParams,
+    /// Light trails and birds taken out of the sky.
+    pub transients: lapsewerk_core::transient::TransientParams,
+    /// A fade from black at the start and to black at the end of the video.
+    pub fade: film::Fade,
     /// Odd frames to replace, gaps to fill.
     pub repair: stage::RepairParams,
     /// Command line: replace the odd frames the analysis finds (fills `repair`).
@@ -548,6 +557,8 @@ pub struct MeasureSettings {
     pub reference: Option<Rect>,
     /// Keep thumbs to measure camera shake.
     pub stabilize: bool,
+    /// Look for the sun's or the moon's disc.
+    pub hold_disc: bool,
     /// Look for sensor dust while it is not to be removed, to say so ([`Corrected::dust_seen`]):
     /// the app does, so a spot the user has not noticed is pointed out.
     pub dust_hint: bool,
@@ -572,6 +583,7 @@ impl Default for MeasureSettings {
             jobs: (cores / 2).clamp(1, 4),
             reference: None,
             stabilize: false,
+            hold_disc: false,
             dust_hint: false,
         }
     }
@@ -591,6 +603,8 @@ pub struct Analysis {
     pub corrections: Vec<f64>,
     /// Stabilization: per-frame correction in thumb pixels, when asked for.
     pub motion: Option<Vec<(f64, f64)>>,
+    /// The sun's or the moon's way through the photos, when asked for.
+    pub disc: Option<disc::DiscPath>,
     /// The scene's brightness at constant exposure, smoothed (stops).
     pub scene: Vec<f64>,
     /// The video's brightness trend after ramp compensation, smoothed (stops).
@@ -659,6 +673,17 @@ pub(crate) fn analyse_reusing(
     let steps = exposure::exposure_steps(&exif_ramp, 0.1);
     note_exif_steps(seq, rep);
 
+    // The sun or the moon held still: its own brightness counts, not that of the (black) sky around it.
+    let mut disc = if opts.hold_disc {
+        Some(disc::find(seq, plan, opts.jobs, rep)?)
+    } else {
+        None
+    };
+    let mut spots = disc
+        .as_ref()
+        .filter(|d| !d.middle.is_empty() && opts.reference.is_none())
+        .map(disc::DiscPath::all_spots);
+
     // Measure every frame as shot (keyframes, no offset): the camera exposed each frame usable,
     // whereas adding a ramp of many stops would clip whole frames. The ramp compensation is then
     // added in stops. The raw sensor brightness decides which EXIF steps really happened.
@@ -706,7 +731,46 @@ pub(crate) fn analyse_reusing(
         kept: kept_raw.as_ref().map(|(k, again)| (k, *again)),
         ..extras
     };
-    let mut as_shot = measure::pass(seq, plan, &local, opts.pass(), extras, Step::Measure, rep)?;
+    let mut as_shot = None;
+    if let Some(at) = &spots {
+        let by_disc = measure::Extras {
+            disc: Some(at),
+            raw: false,
+            grid: None,
+            ..extras
+        };
+        let p = measure::pass(seq, plan, &local, opts.pass(), by_disc, Step::Measure, rep)?;
+        let (seen, read) = (at.iter().flatten().count(), p.stops.iter().flatten().count());
+        if p.burnt.len() * 2 <= read && read * 2 > seen {
+            rep.note(&format!(
+                "hold disc:     its own brightness is evened, not the whole picture's{}",
+                if p.burnt.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "; burnt out in {} (white: nothing to win back, it can still look brighter there)",
+                        frames_said(&p.burnt)
+                    )
+                }
+            ));
+            as_shot = Some(p);
+        } else if p.burnt.len() * 2 > read {
+            rep.note(&format!(
+                "warning:       the disc is burnt out in {} of {read} frames: its brightness cannot be told, the whole picture's is evened",
+                p.burnt.len()
+            ));
+        }
+    }
+    if as_shot.is_none() {
+        spots = None;
+    }
+    if let Some(d) = &mut disc {
+        d.by_light = spots.is_some();
+    }
+    let mut as_shot = match as_shot {
+        Some(p) => p,
+        None => measure::pass(seq, plan, &local, opts.pass(), extras, Step::Measure, rep)?,
+    };
     for (s, o) in as_shot.stops.iter_mut().zip(&local) {
         *s = s.map(|v| v - o);
     }
@@ -724,8 +788,28 @@ pub(crate) fn analyse_reusing(
     } else {
         None
     };
-    let (mut ramp, mut checks) = exposure::verified_compensation(n, &steps, &as_shot.raw, 10, 0.1);
-    let edits = measure::keyframe_edits(seq, plan, &as_shot.stops, &local, opts.pass(), opts.reference)?;
+    let (mut ramp, mut checks) = if spots.is_some() {
+        // The camera's steps are in the disc's brightness, whatever the photos say of them.
+        (vec![0.0; n], Vec::new())
+    } else {
+        exposure::verified_compensation(n, &steps, &as_shot.raw, 10, 0.1)
+    };
+    let edits = measure::keyframe_edits(
+        seq,
+        plan,
+        &as_shot.stops,
+        &local,
+        opts.pass(),
+        opts.reference,
+        spots.as_deref(),
+    )?;
+    if let Some(d) = disc.as_ref().filter(|d| d.by_light) {
+        let exposed: Vec<f64> = exif_ramp.iter().map(|r| -r).collect();
+        let known = exposures.iter().any(Option::is_some);
+        d.fill_unseen(&mut as_shot.stops, known.then_some(&exposed));
+        d.level(&mut as_shot.stops);
+        d.level(&mut as_shot.perceived);
+    }
     note_keyframe_brightness(&edits, rep);
     // What the light did, without what the keyframes do on purpose.
     let unedited: Vec<Option<f64>> = as_shot
@@ -738,7 +822,7 @@ pub(crate) fn analyse_reusing(
     // change of half a stop and more) are found in the pictures and undone like EXIF steps; the
     // deflicker takes care of smaller ones.
     let mut scene_ramp = exif_ramp.clone();
-    if exposures.iter().all(Option::is_none) {
+    if exposures.iter().all(Option::is_none) && spots.is_none() {
         let seen = exposure::visible_steps(&unedited, &as_shot.tiles, 0.5);
         if !seen.is_empty() {
             let c = exposure::compensation_of(n, &seen);
@@ -786,7 +870,7 @@ pub(crate) fn analyse_reusing(
         .zip(&ramp)
         .map(|(m, r)| m.map(|m| m + r))
         .collect();
-    let corrections = deflicker::corrections(&compensated, &DeflickerParams::default());
+    let corrections = deflicker::corrections(&compensated, &deflicker_for(disc.as_ref(), None));
     // The video's trend.
     let compensated_values: Vec<f64> = compensated.iter().map(|v| v.unwrap_or(f64::NAN)).collect();
     let video_trend = lapsewerk_core::smooth::robust_local_linear(
@@ -804,6 +888,7 @@ pub(crate) fn analyse_reusing(
         compensated,
         corrections,
         motion,
+        disc,
         edits,
     };
     use_steady_hs_ranges(seq, plan, &a, rep);
@@ -856,6 +941,20 @@ pub fn deflicker_params(smoothing: Option<f64>) -> DeflickerParams {
             .filter(|s| s.is_finite())
             .map_or(d.smoothing_frames, |s| s.clamp(1.0, 60.0)),
         ..d
+    }
+}
+
+/// [`deflicker_params`]; for the brightness of a held disc with more room: an eclipse is exposed over
+/// many stops.
+fn deflicker_for(disc: Option<&disc::DiscPath>, smoothing: Option<f64>) -> DeflickerParams {
+    let p = deflicker_params(smoothing);
+    if disc.is_some_and(|d| d.by_light) {
+        DeflickerParams {
+            max_correction_stops: 4.0,
+            ..p
+        }
+    } else {
+        p
     }
 }
 
@@ -947,7 +1046,8 @@ impl Analysis {
             None => self.ramp.clone(),
             Some(s) if (s - DeflickerParams::default().smoothing_frames).abs() < 1e-9 => self.offsets(),
             Some(s) => {
-                let c = deflicker::corrections(&self.compensated, &deflicker_params(Some(s)));
+                let c =
+                    deflicker::corrections(&self.compensated, &deflicker_for(self.disc.as_ref(), Some(s)));
                 self.ramp.iter().zip(&c).map(|(r, c)| r + c).collect()
             }
         }
@@ -2153,6 +2253,13 @@ pub fn correct(
             ));
         }
     }
+    let spots = a.disc.as_ref().and_then(disc::DiscPath::spots);
+    let level = |p: &mut measure::Pass| {
+        if let Some(d) = a.disc.as_ref().filter(|d| d.by_light) {
+            d.level(&mut p.stops);
+            d.level(&mut p.perceived);
+        }
+    };
     if r.passes >= 2 && r.deflicker.is_some() {
         // Check pass: measure the frames as they will be rendered. The tone curve bends exposure
         // changes (a correction of x stops moves the result by more or less than x); what is
@@ -2160,6 +2267,7 @@ pub fn correct(
         let extras = measure::Extras {
             grid: r.regional,
             reference: opts.reference,
+            disc: spots.as_deref(),
             ..Default::default()
         };
         // Each frame measured as bright as the series' brightest (its day), less the first
@@ -2194,6 +2302,7 @@ pub fn correct(
             .collect();
         let shown: Vec<f64> = offsets.iter().zip(&lift).map(|(o, b)| o + b).collect();
         let mut check = measure::pass(seq, plan, &shown, opts.pass(), extras, Step::Check, rep)?;
+        level(&mut check);
         // The keyframes' own changes and the brightness are meant: out of what the check pass
         // smooths.
         for ((m, e), b) in check.stops.iter_mut().zip(&a.edits).zip(&lift) {
@@ -2278,6 +2387,7 @@ pub fn correct(
                 .map(|((o, m), l)| o + m + l)
                 .collect();
             let mut again = measure::pass(seq, plan, &after, opts.pass(), extras, Step::Check, rep)?;
+            level(&mut again);
             for ((m, e), b) in again.stops.iter_mut().zip(&a.edits).zip(&lift) {
                 if let Some(m) = m {
                     *m -= e + b;
@@ -2317,9 +2427,11 @@ pub fn correct(
             grid: r.regional,
             regional: regional.as_deref(),
             reference: opts.reference,
+            disc: spots.as_deref(),
             ..Default::default()
         };
         let mut v = measure::pass(seq, plan, &offsets, opts.pass(), extras, Step::Verify, rep)?;
+        level(&mut v);
         for (m, e) in v
             .stops
             .iter_mut()
@@ -2669,7 +2781,7 @@ pub fn predicted_flicker(a: &Analysis, smoothing: Option<f64>, skip: &[usize]) -
     let Some(s) = smoothing else {
         return (before, before);
     };
-    let c = deflicker::corrections(&values, &deflicker_params(Some(s)));
+    let c = deflicker::corrections(&values, &deflicker_for(a.disc.as_ref(), Some(s)));
     let after: Vec<Option<f64>> = values.iter().zip(&c).map(|(v, c)| v.map(|v| v + c)).collect();
     (before, jitter(&after))
 }
@@ -2929,6 +3041,22 @@ pub fn render(
     c: &Corrected,
     rep: &dyn Reporter,
 ) -> Result<PathBuf, String> {
+    render_into(seq, plan, a, c, None, rep)
+}
+
+/// As [`render`], the frames going into `film` as its next series ([`film::Film::begin`]) when there
+/// is one.
+///
+/// # Errors
+/// As [`render`].
+pub fn render_into(
+    seq: &mut Sequence,
+    plan: &DevelopPlan,
+    a: &Analysis,
+    c: &Corrected,
+    film: Option<&mut film::Film>,
+    rep: &dyn Reporter,
+) -> Result<PathBuf, String> {
     let photos: Vec<PathBuf> = seq.frames().iter().map(|f| f.path.clone()).collect();
     check_target(&photos, &c.render.out, c.render.sequence)?;
     // The light along the series: for sharpening that follows it and for the base look's night.
@@ -2943,6 +3071,7 @@ pub fn render(
         dust: c.dust.as_ref().filter(|m| !m.is_empty()),
         regional: c.regional.as_deref(),
         motion: a.motion.as_deref(),
+        disc: a.disc.as_ref(),
         light: light.as_deref(),
     };
     let looked = framed_plan(
@@ -2951,7 +3080,7 @@ pub fn render(
         c.render.base_look,
         (c.render.video.width, c.render.video.height),
     );
-    export::render(seq, &looked, &fix, c.size, &c.render, rep)
+    export::render(seq, &looked, &fix, c.size, &c.render, film, rep)
 }
 
 /// A frame for the screen: 8-bit sRGB, RGBA.
@@ -3128,6 +3257,18 @@ pub const OUTLIER_STOPS: f64 = 0.4;
 /// Most frames put into one gap; a longer pause is a cut.
 pub const MAX_FILL: usize = 12;
 
+/// The frames that stand out from their neighbours ([`Quality::outliers`]). A held disc's exposure changes
+/// from frame to frame on purpose: only what the deflicker leaves of that counts.
+#[must_use]
+pub fn odd_frames(a: &Analysis) -> Vec<usize> {
+    let evened = a
+        .disc
+        .as_ref()
+        .filter(|d| d.by_light)
+        .map(|_| apply(&a.compensated, &a.corrections));
+    lapsewerk_core::quality::outliers(evened.as_ref().unwrap_or(&a.compensated), OUTLIER_STOPS)
+}
+
 /// The analysis's warnings for the frames of `seq`.
 #[must_use]
 pub fn quality(a: &Analysis, frames: &[sequence::Frame]) -> Quality {
@@ -3148,7 +3289,7 @@ pub fn quality_with(a: &Analysis, frames: &[sequence::Frame], skipped: &[(usize,
         .collect();
     let clipped_most = a.as_shot.clipped.iter().flatten().fold(0.0f32, |m, c| m.max(*c));
     Quality {
-        outliers: lapsewerk_core::quality::outliers(&a.compensated, OUTLIER_STOPS),
+        outliers: odd_frames(a),
         clipped,
         clipped_most,
         missing: gaps_to_fill(frames, skipped),

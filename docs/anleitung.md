@@ -48,6 +48,11 @@ Auf der **Startseite** wählst du den Ordner mit der Fotoserie (oder ziehst ihn 
    vor) und an Kamera oder Objektiv – nie an der Belichtung, denn die ändert sich bei Tag-zu-Nacht-Serien gewollt.
    Pausen, ein geändertes Intervall, Serien über Mitternacht und mehrere ganze Nächte in einem Ordner gelten nicht als
    fremd. Die Originale bleiben unverändert.
+   Liegen **mehrere Serien** in einem Ordner (etwa zwei Aufnahmen eines Abends und ein paar Einzelfotos), zeigt Schritt 1 sie
+   mit Bild, Anzahl und Uhrzeit. Du wählst eine davon, und Lapsewerk rechnet nur mit ihr; die übrigen Fotos bleiben liegen, wo sie
+   sind. Vorher geht es nicht weiter; willst du wirklich alles in einem Film, klick auf *Trotzdem alle … Fotos nehmen*. Jede Serie behält ihre eigenen Einstellungen, du kannst also später die nächste wählen. Erkannt werden Serien am
+   Takt der Aufnahmen, an Brennweite und Bildform und, wenn eine Pause dazwischen liegt, am Motiv. Im Zweifel fragt
+   Lapsewerk, statt selbst zu teilen. Ordner mit nur einer Serie und schon begonnene Projekte bleiben, wie sie sind.
 2. **Analyse:** Flackern, Belichtungssprünge und Lichtwechsel in Worten, dazu die Helligkeitskurve. Klicken oder
    ziehen in der Kurve zeigt das Bild an dieser Stelle.
    Darunter stehen **Hinweise**: auffällige Einzelbilder (Blitz, Scheinwerfer, jemand vor der Linse) werden durch ihre
@@ -118,6 +123,24 @@ Auf der **Startseite** wählst du den Ordner mit der Fotoserie (oder ziehst ihn 
    dunkler, Doppelklick entfernt ihn; die gestrichelte Linie zeigt das Bild für *+ Punkt*.
    Unter **Bildausschnitt und Kamerafahrt** wählst du, welcher Teil des Bildes ins Video kommt, und ob die Kamera
    langsam heranzoomt, wegzoomt oder schwenkt. Das kleine Bild zeigt den Ausschnitt am Anfang (weiß) und am Ende.
+   Neu und immer erst aus:
+   - **Flugzeuge und Satelliten entfernen:** nimmt Lichtspuren aus dem Nachthimmel und füllt nur die Spur selbst aus den Bildern
+     davor und danach. Spuren, die nur in einem Bild zu sehen sind, bleiben, denn das kann eine Sternschnuppe sein. Mit
+     dem Haken darunter gehen auch sie weg. Ganz schwache Spuren bleiben manchmal stehen, und selten hält Lapsewerk eine
+     Sternschnuppe für einen Satelliten: Sieh dir das Probevideo an.
+   - **Vögel und Insekten entfernen** (in Erprobung): nimmt kleine dunkle Punkte aus dem hellen Himmel. Bisher nur mit künstlich
+     eingesetzten Vögeln geprüft. Welche Bilder geändert wurden, steht nach dem Export in Schritt 6, bei der Warteschlange
+     unter dem fertigen Auftrag.
+   - **Ein- und Ausblenden:** Der Film kommt aus dem Schwarz und endet im Schwarz.
+   - **Sonne oder Mond ruhig halten** (in Erprobung): für Finsternisse und für Sonne oder Mond mit Teleobjektiv. Lapsewerk sucht
+     die Scheibe in jedem Foto, auch als Sichel oder ganz verdeckt mit leuchtendem Kranz, und das Video folgt ihr.
+     Verdecken Wolken sie, geht ihr Weg gleichmäßig weiter. Nach dem Export stehen in Schritt 6 diese Bilder und die Stelle, an der
+     die Scheibe steht (nicht in der Mitte, wenn ihr Weg dem Fotorand zu nah kommt). Ist sie am Anfang oder Ende nicht ganz im
+     Foto, nennt Schritt 4 nach der Vorschau die Bilder und bietet an, sie wegzulassen. Geglättet wird die Helligkeit der Scheibe
+     selbst, nicht die des ganzen Bildes; ist sie in den meisten Fotos überstrahlt, geht das nicht, und Lapsewerk sagt es. Je weiter die Scheibe durchs Foto
+     wandert, desto kleiner ist der Teil, den das Video zeigt (mindestens ein Drittel, danach driftet sie an den Enden).
+     Landschaft und Sterne bewegen sich dann. Deshalb ruhen Verwacklung ausgleichen, Kamerafahrt, Nachthimmel und das Entfernen
+     von Flugzeugen und Vögeln. Geprüft mit echten Mondfotos; Finsternisse bisher nur mit künstlichen Bildern.
 5. **Vorschau:** abspielen, vorher/nachher mit Schieber, Bild für Bild (Pfeiltasten, Leertaste spielt ab).
    Findet Lapsewerk Sensorstaub, während „Sensorstaub entfernen“ aus ist, steht darunter ein gelber Hinweis mit
    „Einschalten“.
@@ -146,6 +169,10 @@ Auf der **Startseite** wählst du den Ordner mit der Fotoserie (oder ziehst ihn 
    Log rät dann zu einem Keyframe mit eigenem, für die Nacht kühlerem Weißabgleich.
    Gezählt wird in den gelieferten Bildern in ihrer Größe, ohne Weiß und Schwarz; ein Scope, das jedes Pixel an der
    Kanalgrenze zählt, zeigt deshalb oft längere Abschnitte.
+
+**Gemeinsamer Film** (Schritt 6, *Zum gemeinsamen Film hinzufügen*): setzt mehrere Projekte zu einem Video zusammen, mit hartem Schnitt oder weichem Übergang. Füge die erste Serie hinzu, öffne die nächste und füge sie dort ebenso hinzu. Jede
+Serie behält ihre Einstellungen. Größe, Bildrate und Format gelten für den ganzen Film. Ein weicher Übergang macht den Film
+um seine Länge kürzer. Bricht ein gemeinsamer Film ab, beginnt er neu: *Fortsetzen* gibt es dafür nicht.
 
 **Kamera einmessen** (Startseite, einmal je Kamera): Wähle einen oder mehrere Ordner mit vielen deiner RAW-Fotos,
 möglichst verschiedene Motive und Farben, mit eingebettetem Kamera-JPEG (Sony, Nikon und Fujifilm speichern es immer
@@ -423,6 +450,22 @@ dazu, wird also nicht weggeglättet.
 Belichtungssprünge), nimmt Lapsewerk die Anhebung des Schwarz wieder zurück (`--no-hold-blacks` schaltet das ab).
 Eine Aufhellung, die du mit der Handkurve selbst ziehst, bleibt dabei unangetastet: Sie hellt auch die Schatten auf.
 
+**Ordner mit mehreren Serien:**
+```sh
+lapsewerk series ORDNER                          # welche Serien liegen darin?
+lapsewerk render ORDNER --series 2 --out b.mov   # nur die zweite
+```
+
+**Mehrere Serien in einem Film:** Optionen vor dem ersten `--scene` gelten für den ganzen Film, die danach für diese Serie.
+```sh
+lapsewerk film --out film.mov --transition 1 --fade-in 1 --fade-out 2 --scene ABEND --from-project --scene NACHT --denoise 2
+```
+
+**Finsternis, Mond oder Sonne mit Teleobjektiv** (in Erprobung):
+```sh
+lapsewerk render ORDNER --hold-disc --out mond.mov
+```
+
 **Speicherplatz:** Vor dem Export schätzt Lapsewerk den Platzbedarf und bricht ab, wenn er am Ziel nicht reicht
 (Kommandozeile sofort, vor dem Messen; `--no-space-check` rendert trotzdem).
 
@@ -494,7 +537,12 @@ am Anschlag endet. Wer beide Fassungen abgibt, vergleicht sie am besten vorher.
 | `--base-look` | Grund-Look für unbearbeitete Keyframes (Tiefen auf, Lichter gehalten, nachts tiefere Schwarztöne) |
 | `--fit-orientation` | mit `--size`: quer angegebene Größe bei Hochkant-Bildern hochkant drehen |
 | `--stabilize` | Verwacklung ausgleichen |
+| `--hold-disc` | Sonne oder Mond suchen und im Video ruhig halten, so nah an `--position`, wie ihr Weg es zulässt (in Erprobung). Das Protokoll nennt die Stelle und die Bilder, in denen die Scheibe nicht ganz im Foto ist (`--skip-first` / `--skip-last` lässt sie weg). Nicht zusammen mit `--stabilize`, Kamerafahrt, Nachthimmel-Optionen und `--remove-…` |
 | `--dust` | Sensorstaub entfernen |
+| `--remove-trails moving\|all` | Spuren von Flugzeugen und Satelliten aus dem Nachthimmel nehmen; `moving`: nur, was im Bild davor oder danach weitergeht (eine Sternschnuppe bleibt), `all`: jede |
+| `--remove-birds` | kleine dunkle Punkte (Vögel, Insekten) aus dem hellen Himmel nehmen (in Erprobung) |
+| `--fade-in S`, `--fade-out S` | in S Sekunden aus dem Schwarz kommen, am Ende ins Schwarz gehen |
+| `--series N\|FOTO` | nur eine Serie des Ordners: ihre Nummer aus `lapsewerk series` oder der Name eines Fotos daraus |
 | `--denoise R` | zeitliches Entrauschen über R Bilder je Seite (1–4; 2 ist ein guter Anfang) |
 | `--tween N` | N Zwischenbilder entlang der Bewegung (1–3) |
 | `--blend N` | Bewegungsunschärfe aus N Bildern (2–8) |

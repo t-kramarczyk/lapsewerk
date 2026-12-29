@@ -1,7 +1,8 @@
 //! The frame stage between rendering and encoding: sliding windows over the rendered frames for the
 //! processing that needs neighbouring frames, in this order:
 //!
-//! 0. repairs ([`Repair`]): odd frames replaced by their neighbours blended, frames put into gaps;
+//! 0. repairs ([`Repair`]): odd frames replaced by their neighbours blended, frames put into gaps; then what is in
+//!    the sky for a moment only ([`Transients`]: light trails, birds) filled from the frames around it;
 //! 1. temporal noise reduction ([`Denoise`]): `radius` frames on each side;
 //! 2. light pollution taken out ([`Gradient`]): fitted per frame, averaged over neighbours;
 //! 3. stars reduced ([`lapsewerk_core::astro::reduce_stars`]), frame by frame;
@@ -17,12 +18,16 @@
 //! ahead; a window holds only the frames it needs.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lapsewerk_core::astro::{self, SkyGradient, StarParams, Trails};
 use lapsewerk_core::deflicker::Rect;
 use lapsewerk_core::skymask::SkyMatte;
 use lapsewerk_core::temporal::{self, DenoiseParams, Image16, NoiseProfile};
+use lapsewerk_core::transient::{
+    self, Beside, LightTrails, Look, Motion, Source, Spot, Streak, TransientParams,
+};
 
 /// The night sky work of the stage.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -63,6 +68,7 @@ pub struct Stage {
     /// Later frames the sky was looked for again in (a few, spread).
     sky_checks: usize,
     repair: Option<Repair>,
+    transients: Option<Transients>,
     denoise: Option<Denoise>,
     gradient: Option<Gradient>,
     reduce_stars: Option<f32>,
@@ -92,6 +98,7 @@ impl Stage {
             sky_moved: false,
             sky_checks: 0,
             repair: (!repair.is_empty()).then(|| Repair::new(repair)),
+            transients: None,
             denoise: denoise.filter(|d| d.radius > 0).map(Denoise::new),
             gradient: astro
                 .light_pollution
@@ -110,6 +117,18 @@ impl Stage {
             unfitted: 0,
             time: Duration::ZERO,
         }
+    }
+
+    /// Light trails and birds taken out of `sky` (none found: nothing is). `moving`: the sky moves in
+    /// the frame (a pan), so it is looked for in every frame.
+    pub fn set_transients(&mut self, params: TransientParams, sky: Option<SkyMatte>, moving: bool) {
+        self.transients = (!params.is_off()).then(|| Transients::new(params, sky, moving));
+    }
+
+    /// What was taken out of the sky, when asked for.
+    #[must_use]
+    pub fn transients(&self) -> Option<&TransientsDone> {
+        self.transients.as_ref().map(|t| &t.done)
     }
 
     /// Whether the night sky work is asked for (it then wants a sky: [`Self::set_sky`]).
@@ -184,6 +203,10 @@ impl Stage {
             Some(r) => r.push(index, image),
             None => vec![(index, image)],
         };
+        let repaired = match &mut self.transients {
+            Some(t) => repaired.into_iter().flat_map(|(i, f)| t.push(i, f)).collect(),
+            None => repaired,
+        };
         let mut denoised = Vec::new();
         for (i, img) in repaired {
             match &mut self.denoise {
@@ -209,7 +232,12 @@ impl Stage {
     pub fn finish(&mut self) -> Vec<Image16> {
         let started = Instant::now();
         let mut rest = Vec::new();
-        for (i, img) in self.repair.as_mut().map(Repair::finish).unwrap_or_default() {
+        let mut last = self.repair.as_mut().map(Repair::finish).unwrap_or_default();
+        if let Some(t) = &mut self.transients {
+            last = last.into_iter().flat_map(|(i, f)| t.push(i, f)).collect();
+            last.extend(t.finish());
+        }
+        for (i, img) in last {
             match &mut self.denoise {
                 Some(d) => rest.extend(d.push(i, img)),
                 None => rest.push((i, img)),
@@ -374,6 +402,258 @@ impl Repair {
             }
         }
         out
+    }
+}
+
+/// What was taken out of the sky, for the log. Frames count from 0 as they pass here (a photo each,
+/// frames put into gaps included, in-between frames not).
+#[derive(Debug, Default, Clone)]
+pub struct TransientsDone {
+    /// No sky was found: nothing was looked for.
+    pub no_sky: bool,
+    /// Frames with trails taken out, and which.
+    pub trails: Vec<(usize, Vec<Streak>)>,
+    /// Frames with birds or insects taken out, and how many in each.
+    pub birds: Vec<(usize, usize)>,
+    /// Frames with trails seen in that frame only, left in (possibly meteors), and which.
+    pub single: Vec<(usize, Vec<Streak>)>,
+    /// Frames dark enough to look for trails in, and bright enough to look for birds in.
+    pub looked: (usize, usize),
+    pub time: Duration,
+}
+
+struct TransientSlot {
+    look: Look,
+    streaks: Option<Vec<Streak>>,
+    spots: Vec<Spot>,
+    sky: Option<Arc<(SkyMatte, SkyMatte)>>,
+}
+
+/// Light trails and birds taken out of the sky ([`lapsewerk_core::transient`]): a frame goes out once
+/// the two after it are looked through (a trail that goes on there is something flying).
+struct Transients {
+    params: TransientParams,
+    /// The sky and the sky drawn in from its edge; found in each frame where it moves.
+    sky: Option<Arc<(SkyMatte, SkyMatte)>>,
+    moving: bool,
+    window: Window<TransientSlot>,
+    done: TransientsDone,
+}
+
+/// Above this middle brightness of the sky (encoded) no light trails are looked for; above the second,
+/// birds are. Dusk, between the two: both.
+const NIGHT_SKY: f32 = 0.42;
+const DAY_SKY: f32 = 0.30;
+
+impl Transients {
+    fn new(params: TransientParams, sky: Option<SkyMatte>, moving: bool) -> Self {
+        Self {
+            params,
+            done: TransientsDone {
+                no_sky: sky.is_none() && !moving,
+                ..TransientsDone::default()
+            },
+            sky: sky.map(|s| {
+                let inner = transient::inner_sky(&s);
+                Arc::new((s, inner))
+            }),
+            moving,
+            window: Window::new(),
+        }
+    }
+
+    fn push(&mut self, index: usize, image: Image16) -> Vec<(usize, Image16)> {
+        let started = Instant::now();
+        let sky = if self.moving {
+            astro::sky_matte(&image).map(|s| {
+                let inner = transient::inner_sky(&s);
+                Arc::new((s, inner))
+            })
+        } else {
+            self.sky.clone()
+        };
+        let look = match &sky {
+            Some(s) => Look::new(image, &s.0, self.params.trails != LightTrails::Keep),
+            None => Look::plain(image),
+        };
+        self.window.slots.push_back((
+            index,
+            TransientSlot {
+                look,
+                streaks: None,
+                spots: Vec::new(),
+                sky,
+            },
+        ));
+        if index == 2 {
+            self.look_through(0);
+        }
+        if index > 1 {
+            self.look_through(index - 1);
+        }
+        let mut out = Vec::new();
+        while self.window.next_out + 3 <= index {
+            out.extend(self.emit());
+        }
+        self.done.time += started.elapsed();
+        out
+    }
+
+    fn finish(&mut self) -> Vec<(usize, Image16)> {
+        let started = Instant::now();
+        let left: Vec<usize> = self.window.slots.iter().map(|(i, _)| *i).collect();
+        for i in left {
+            self.look_through(i);
+        }
+        let mut out = Vec::new();
+        while self.window.holds_from(self.window.next_out) {
+            out.extend(self.emit());
+        }
+        self.done.time += started.elapsed();
+        out
+    }
+
+    fn slot(&self, index: usize) -> Option<&TransientSlot> {
+        self.window
+            .slots
+            .iter()
+            .find(|(i, _)| *i == index)
+            .map(|(_, s)| s)
+    }
+
+    /// The two frames next to `index` that are there, with the stars' motion to them.
+    fn beside(&self, index: usize) -> Vec<(usize, Option<Motion>)> {
+        let Some(cur) = self.slot(index) else {
+            return Vec::new();
+        };
+        // The first and the last frame have a neighbour on one side only: the one after it too.
+        let next = match index.checked_sub(1).filter(|i| self.slot(*i).is_some()) {
+            None => [Some(index + 1), Some(index + 2)],
+            Some(before) if self.slot(index + 1).is_none() => [Some(before), index.checked_sub(2)],
+            before => [before, Some(index + 1)],
+        };
+        next.into_iter()
+            .flatten()
+            .filter_map(|i| self.slot(i).map(|s| (i, cur.look.motion_to(&s.look))))
+            .collect()
+    }
+
+    /// Finds what is in frame `index` only.
+    fn look_through(&mut self, index: usize) {
+        let Some(cur) = self.slot(index) else { return };
+        if cur.streaks.is_some() {
+            return;
+        }
+        let mut streaks = Vec::new();
+        let mut spots = Vec::new();
+        if let Some(sky) = cur.sky.clone() {
+            let level = cur.look.sky_level(&sky.0);
+            let night = self.params.trails != LightTrails::Keep && level < NIGHT_SKY;
+            let day = self.params.birds && level > DAY_SKY;
+            let motions = self.beside(index);
+            let beside: Vec<Beside<'_>> = motions
+                .iter()
+                .filter_map(|(i, m)| {
+                    Some(Beside {
+                        look: &self.slot(*i)?.look,
+                        motion: m.as_ref(),
+                    })
+                })
+                .collect();
+            if night {
+                streaks = transient::find_streaks(&cur.look, &beside, &sky.0);
+            }
+            // The first and the last frame have none on one side: a cloud's change looks like a bird.
+            let between = motions.iter().any(|(i, _)| *i < index) && motions.iter().any(|(i, _)| *i > index);
+            if day && between {
+                spots = transient::find_spots(&cur.look, &beside, &sky.1);
+            }
+            self.done.looked.0 += usize::from(night);
+            self.done.looked.1 += usize::from(day);
+        }
+        if let Some((_, s)) = self.window.slots.iter_mut().find(|(i, _)| *i == index) {
+            s.streaks = Some(streaks);
+            s.spots = spots;
+        }
+    }
+
+    fn emit(&mut self) -> Option<(usize, Image16)> {
+        let t = self.window.next_out;
+        self.window.next_out += 1;
+        let cur = self.slot(t)?;
+        let width = cur.look.image.width;
+        let streaks: &[Streak] = cur.streaks.as_deref().unwrap_or_default();
+        // Something flying goes on along its line one or two frames before or after.
+        let flies = |s: &Streak| {
+            [t.checked_sub(2), t.checked_sub(1), Some(t + 1), Some(t + 2)]
+                .into_iter()
+                .flatten()
+                .filter_map(|i| self.slot(i))
+                .filter_map(|o| o.streaks.as_deref())
+                .flatten()
+                .any(|o| transient::continues(s, o, width))
+                || [t.checked_sub(1), Some(t + 1)]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|i| self.slot(i))
+                    .any(|o| transient::goes_on(s, &cur.look, &o.look))
+        };
+        // One seen in a single frame only counts (as a possible meteor) well up in the sky.
+        let known: Vec<(Streak, bool)> = streaks
+            .iter()
+            .map(|s| (*s, flies(s)))
+            .filter(|(s, on)| *on || cur.sky.as_ref().is_some_and(|sky| transient::well_up(s, &sky.1)))
+            .collect();
+        let all = self.params.trails == LightTrails::All;
+        let of = |go: bool| -> Vec<Streak> {
+            known
+                .iter()
+                .filter(|(_, on)| (all || *on) == go)
+                .map(|(s, _)| *s)
+                .collect()
+        };
+        let (out, stay) = (of(true), of(false));
+        let result = if out.is_empty() && cur.spots.is_empty() {
+            cur.look.image.clone()
+        } else {
+            let motions = self.beside(t);
+            let sources: Vec<Source<'_>> = motions
+                .iter()
+                .filter_map(|(i, m)| {
+                    let o = self.slot(*i)?;
+                    Some(Source {
+                        beside: Beside {
+                            look: &o.look,
+                            motion: m.as_ref(),
+                        },
+                        streaks: o.streaks.as_deref().unwrap_or_default(),
+                        spots: &o.spots,
+                    })
+                })
+                .collect();
+            let sky = cur.sky.clone()?;
+            let mut img = cur.look.image.clone();
+            let mut n = 0;
+            if !out.is_empty() {
+                (img, n) = transient::remove(&img, &out, &[], &sources, &sky.0);
+            }
+            let mut m = 0;
+            if !cur.spots.is_empty() {
+                (img, m) = transient::remove(&img, &[], &cur.spots, &sources, &sky.0);
+            }
+            if n > 0 {
+                self.done.trails.push((t, out));
+            }
+            if m > 0 {
+                self.done.birds.push((t, m));
+            }
+            img
+        };
+        if !stay.is_empty() {
+            self.done.single.push((t, stay));
+        }
+        self.window.drop_before((t + 1).saturating_sub(2));
+        Some((t, result))
     }
 }
 
@@ -646,6 +926,38 @@ mod tests {
             }
             n += s.finish().len();
             assert_eq!(n, 9, "blend {blend}");
+        }
+    }
+
+    #[test]
+    fn every_frame_comes_out_once_and_unchanged_with_nothing_in_the_sky() {
+        let params = TransientParams {
+            trails: LightTrails::Moving,
+            birds: true,
+        };
+        let sky = SkyMatte {
+            width: 80,
+            height: 70,
+            data: vec![255; 80 * 70],
+        };
+        for sky in [Some(sky), None] {
+            for frames in [1usize, 2, 3, 9] {
+                let mut s = Stage::new(None, 1, AstroParams::default(), &RepairParams::default(), 0);
+                s.set_transients(params, sky.clone(), false);
+                let mut out = Vec::new();
+                for i in 0..frames {
+                    let v = 9000 + 50 * i as u16;
+                    out.extend(s.push(i, Image16::new(80, 70, vec![v; 80 * 70 * 3]).unwrap()));
+                }
+                out.extend(s.finish());
+                assert_eq!(out.len(), frames);
+                assert!(
+                    out.iter()
+                        .enumerate()
+                        .all(|(i, f)| f.data[0] == 9000 + 50 * i as u16)
+                );
+                assert_eq!(s.transients().unwrap().no_sky, sky.is_none());
+            }
         }
     }
 

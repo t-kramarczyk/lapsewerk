@@ -2978,6 +2978,43 @@ pub fn shots(paths: &[PathBuf]) -> Vec<Shot> {
     })
 }
 
+/// The picture the camera made of a photo (the one inside a raw, or the photo itself), upright, in 8-bit
+/// sRGB with alpha, at most `edge` pixels long: width, height and pixels. Not developed: for telling
+/// photos apart and small pictures of many. `None` when there is none to read.
+#[must_use]
+pub fn camera_picture(path: &Path, edge: u32) -> Option<(usize, usize, Vec<u8>)> {
+    use std::io::Read;
+    let raw = |bytes: &[u8]| lightcraft_engine::files::embedded_preview_srgb(bytes, edge as usize);
+    let made = || {
+        // Most raws keep it near the start: the rest, tens of megabytes, is then not read.
+        let mut start = Vec::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take(HEADER_BYTES)
+            .read_to_end(&mut start)
+            .ok()?;
+        if let Some(p) = raw(&start) {
+            return Some(p);
+        }
+        let bytes = if (start.len() as u64) < HEADER_BYTES {
+            start
+        } else {
+            std::fs::read(path).ok()?
+        };
+        raw(&bytes).or_else(|| {
+            let t = lightcraft_codecs::decode_thumbnail(&bytes, edge).ok()?;
+            Some(
+                t.image
+                    .oriented(lightcraft_geom::Orientation::from_exif(t.orientation)),
+            )
+        })
+    };
+    // A damaged file is no reason to stop.
+    let p = std::panic::catch_unwind(made).ok()??;
+    let rgba = p.data.iter().flatten().copied().collect();
+    Some((p.width, p.height, rgba))
+}
+
 /// One photo's [`Shot`]: the start of the file first (where raws keep their EXIF), more only when
 /// that holds no capture time.
 fn shot(path: &Path) -> Shot {
@@ -3007,6 +3044,12 @@ fn shot(path: &Path) -> Shot {
             camera,
             serial: text(m.serial_number),
             lens: text(m.lens_model),
+            focal_tenths: m
+                .focal_length
+                .filter(|f| (0.5..10_000.0).contains(f))
+                .map(|f| (f * 10.0).round() as u32),
+            size: m.width.zip(m.height),
+            upright: m.orientation.map(|o| o.swaps_axes()),
         })
         .filter(|s| s.captured_ms.is_some())
     };

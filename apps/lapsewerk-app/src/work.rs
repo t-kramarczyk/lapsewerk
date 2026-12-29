@@ -118,13 +118,21 @@ pub struct Opened {
     pub foreign: Vec<lapsewerk_studio::foreign::ForeignPhoto>,
     /// Photos that differ as foreign ones do but are too many to be stray ones (kept, only said).
     pub mixed: Vec<lapsewerk_studio::foreign::ForeignPhoto>,
+    /// The series in the folder, whichever of them was opened.
+    pub proposal: lapsewerk_studio::series::Proposal,
+    /// A small picture of each (width, height, pixels), when there is one to choose.
+    pub series_pictures: Vec<Option<(usize, usize, Vec<u8>)>>,
 }
 
 /// How a task ended.
 pub enum Outcome {
     Opened(Box<Opened>),
     Analysed(Box<Analysis>),
-    Corrected(Box<Corrected>),
+    /// With the analysis they were worked out from, when it was made anew for them, and its settings.
+    Corrected(
+        Box<Corrected>,
+        Option<(Arc<Analysis>, lapsewerk_studio::MeasureSettings)>,
+    ),
     Exported(PathBuf),
     Calibrated(lapsewerk_develop::calibrate::Calibrated),
     /// A delivery checked against its checksums: frames as written, and those that differ.

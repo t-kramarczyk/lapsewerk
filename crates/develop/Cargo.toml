@@ -14,11 +14,10 @@ workspace = true
 lapsewerk-core = { path = "../core" }
 lightcraft-engine = { workspace = true }
 lightcraft-meta = { workspace = true }
+lightcraft-codecs = { workspace = true }
 lightcraft-geom = { workspace = true }
 lightcraft-raster = { workspace = true }
 lightcraft-color = { workspace = true }
 lightcraft-raw = { workspace = true }
 serde_json = { workspace = true }
 
-[dev-dependencies]
-lightcraft-codecs = { workspace = true }

@@ -162,7 +162,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         ui.add_space(12.0);
                         calibrate(app, ui);
                         lens_database(app, ui);
-                        if !app.queue.jobs.is_empty() {
+                        if !app.queue.jobs.is_empty() || !app.queue.film.scenes.is_empty() {
                             ui.add_space(12.0);
                             crate::pages::queue_card(app, ui);
                         }
