@@ -6,7 +6,8 @@ use lapsewerk_studio::film::{Fade, Film, FilmSettings, seconds_to_frames};
 use lapsewerk_studio::{Analysis, Corrected, RenderArgs, Reporter};
 
 /// What belongs to the whole film, with a value and without: a series' own of these is not used.
-const FILM_VALUES: [&str; 14] = [
+const FILM_VALUES: [&str; 15] = [
+    "--also",
     "--out",
     "--size",
     "--fps",
@@ -202,7 +203,15 @@ fn options(given: &[Given], first: &[Given]) -> Vec<Given> {
     for g in first {
         let name = g.0.as_str();
         // Where it goes and what it replaces is the film's own business.
-        if ["--out", "--overwrite", "--resume", "--no-space-check", "--name"].contains(&name)
+        if [
+            "--out",
+            "--also",
+            "--overwrite",
+            "--resume",
+            "--no-space-check",
+            "--name",
+        ]
+        .contains(&name)
             || ["--fade-in", "--fade-out", "--transition"].contains(&name)
         {
             continue;
@@ -275,6 +284,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let scenes: Vec<&[String]> = parts.collect();
     if scenes.len() < 2 {
         return Err("a film needs at least two series: --scene FOLDER --scene FOLDER (a single one: lapsewerk render, which fades too: --fade-in, --fade-out)".into());
+    }
+    if given.iter().any(|g| g.0 == "--also") {
+        return Err("--also belongs to `lapsewerk render` (a film is one output)".into());
     }
     if given.iter().any(|g| g.0 == "--resume") {
         return Err("a film of several series cannot be continued (--resume): it is made in one go".into());

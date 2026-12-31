@@ -9,7 +9,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
 use lapsewerk_core::temporal::Image16;
-use lapsewerk_develop::{DeepSamples, DevelopPlan, Output, Sequence};
+use lapsewerk_develop::{DeepSamples, DevelopPlan, Output, RenderJob, Sequence};
 use lapsewerk_video::Encoder;
 
 use crate::stage::Stage;
@@ -23,7 +23,8 @@ struct State {
     next: usize,
     /// Frames handed to the encoder.
     written: usize,
-    done: BTreeMap<usize, Result<Frame, String>>,
+    /// A photo's renders, one for each output (`None`: not rendered for it).
+    done: BTreeMap<usize, Vec<Option<Result<Frame, String>>>>,
     abort: bool,
 }
 
@@ -48,30 +49,138 @@ pub struct Corrections<'a> {
     pub light: Option<&'a [f64]>,
 }
 
-/// Renders the movie. `measured_size` is a measuring render's size: its aspect ratio decides how the
-/// frames are scaled to cover the video size; the excess is cropped at `args.position`.
+/// One output of a render: how it is made and what its frames are developed with.
+#[derive(Clone, Copy)]
+pub struct Lane<'a> {
+    pub plan: &'a DevelopPlan,
+    pub args: &'a RenderArgs,
+    pub fix: Corrections<'a>,
+    /// A measuring render's size: its aspect ratio decides how the frames are scaled to cover the
+    /// video's size; the excess is cropped at `args.position`.
+    pub measured: (usize, usize),
+}
+
+/// Renders the movie, or several outputs in one go (sizes, crops, codecs): each photo is read once for all
+/// of them ([`lapsewerk_develop::shared`]), each output is the one it would be by itself. Returns their
+/// paths.
 ///
 /// # Errors
-/// When a frame cannot be rendered or written, or [`CANCELLED`] (the partial movie is deleted).
-pub fn render(
+/// When a frame cannot be rendered or written, or [`CANCELLED`]: that ends them all (movies not finished
+/// are deleted, the frames of sequences stay).
+pub fn render_lanes(
     seq: &mut Sequence,
-    plan: &DevelopPlan,
-    fix: &Corrections<'_>,
-    measured_size: (usize, usize),
-    args: &RenderArgs,
-    film: Option<&mut crate::film::Film>,
+    lanes: &[Lane<'_>],
+    mut film: Option<&mut crate::film::Film>,
     rep: &dyn Reporter,
-) -> Result<std::path::PathBuf, String> {
+) -> Result<Vec<std::path::PathBuf>, String> {
+    let n = seq.len();
+    let mut out: Vec<Option<std::path::PathBuf>> = vec![None; lanes.len()];
+    let mut runs: Vec<Run<'_, '_>> = Vec::new();
+    let mut jobs: Vec<Vec<Mutex<Option<RenderJob>>>> = Vec::new();
+    for (k, lane) in lanes.iter().enumerate() {
+        if lanes.len() > 1 {
+            rep.note(&format!(
+                "output {} of {}: {}",
+                k + 1,
+                lanes.len(),
+                lane.args.out.display()
+            ));
+        }
+        match open(seq, *lane, film.take(), rep)? {
+            Opened::There(path) => {
+                if let Some(slot) = out.get_mut(k) {
+                    *slot = Some(path);
+                }
+            }
+            Opened::Run(run, work) => {
+                runs.push(Run { at: k, ..*run });
+                jobs.push(work);
+            }
+        }
+    }
+    if runs.is_empty() {
+        return Ok(out.into_iter().flatten().collect());
+    }
+    let workers = lanes.iter().map(|l| l.args.jobs).max().unwrap_or(1);
+    let started = Instant::now();
+    develop(&mut runs, &jobs, (n, workers), rep)?;
+    // With several outputs one that fails does not take the finished others with it.
+    let mut failed: Vec<String> = Vec::new();
+    for run in runs {
+        let at = run.at;
+        if lanes.len() > 1 {
+            rep.note(&format!("output {} of {}:", at + 1, lanes.len()));
+        }
+        let path = match run.finish(seq, started, rep) {
+            Ok(path) => path,
+            Err(e) => match lapsewerk_video::kept_beside(&e).filter(|_| lanes.len() > 1) {
+                Some((_, path)) => {
+                    rep.note(&e);
+                    path
+                }
+                None => {
+                    failed.push(e);
+                    continue;
+                }
+            },
+        };
+        if let Some(slot) = out.get_mut(at) {
+            *slot = Some(path);
+        }
+    }
+    if !failed.is_empty() {
+        return Err(failed.join("; "));
+    }
+    Ok(out.into_iter().flatten().collect())
+}
+
+/// An output while it is rendered.
+struct Run<'a, 'f> {
+    /// Which of the outputs.
+    at: usize,
+    args: &'a RenderArgs,
+    fix: Corrections<'a>,
+    n: usize,
+    /// The first photo to render, and those after it kept as they are (resuming).
+    start: usize,
+    keep: std::collections::HashSet<usize>,
+    held: Option<Vec<lapsewerk_core::disc::View>>,
+    fine: bool,
+    hdr_peak: Option<f32>,
+    encoder: Out<'f>,
+    stage: Stage,
+    sky_frame: Option<usize>,
+    in_film: bool,
+    run_when: String,
+    said_aside: Vec<String>,
+}
+
+enum Opened<'a, 'f> {
+    /// Finished already (a sequence resumed that is whole).
+    There(std::path::PathBuf),
+    Run(Box<Run<'a, 'f>>, Vec<Mutex<Option<RenderJob>>>),
+}
+
+/// Everything before the first frame: the work size, the file or folder written to, the render jobs.
+fn open<'a, 'f>(
+    seq: &mut Sequence,
+    Lane {
+        plan,
+        args,
+        fix,
+        measured: measured_size,
+    }: Lane<'a>,
+    film: Option<&'f mut crate::film::Film>,
+    rep: &dyn Reporter,
+) -> Result<Opened<'a, 'f>, String> {
     let in_film = film.is_some();
     let Corrections {
         offsets,
-        brightening,
-        dust,
-        regional,
         motion,
         disc,
         light,
-    } = *fix;
+        ..
+    } = fix;
     let n = seq.len();
     let v = args.video;
     let (mw, mh) = measured_size;
@@ -225,7 +334,7 @@ pub fn render(
             "resume:        all {total} frames are there already: nothing to render ({})",
             path.display()
         ));
-        return Ok(path);
+        return Ok(Opened::There(path));
     }
     // Frames of this render found edited and set aside on resuming: said as "changed" there, not
     // again as someone else's files.
@@ -402,7 +511,7 @@ pub fn render(
     }
 
     let mut encoder = Out {
-        sink: &mut sink,
+        sink,
         fade: (!args.fade.is_off()).then(|| {
             (
                 args.fade,
@@ -439,16 +548,6 @@ pub fn render(
     // The frames before the resume's start stay as they are: counted as their run counted them.
     let before: Vec<_> = encoder.earlier.iter().copied().filter(|e| e.0 < start).collect();
     encoder.clip.shares.extend(before);
-    let window = args.jobs + 2;
-    let state = Mutex::new(State {
-        next: start,
-        written: start,
-        done: BTreeMap::new(),
-        abort: false,
-    });
-    let changed = Condvar::new();
-    let started = Instant::now();
-    let mut error = None;
     let mut stage = Stage::new(args.denoise, args.blend, args.astro, &args.repair, args.tween);
     let mut sky_frame = None;
     if !args.transients.is_off() {
@@ -466,6 +565,21 @@ pub fn render(
         }
         stage.set_transients(args.transients, sky, moving);
     }
+    if args.denoise_stars && args.denoise.is_some() {
+        let found = find_sky_at(seq, plan, offsets, measured_size, args);
+        let moving = args.framing.is_some_and(|m| m.moves())
+            || found
+                .as_ref()
+                .is_some_and(|(m, i)| sky_moves(seq, plan, offsets, measured_size, args, m, *i));
+        let mut sky = found.map(|(m, _)| m);
+        if sky.is_none() && !moving {
+            sky = all_sky(seq, plan, offsets, measured_size, args);
+            if sky.is_some() {
+                rep.note("night sky:     no land found: the whole picture is taken as sky");
+            }
+        }
+        stage.set_follow_stars(sky, moving);
+    }
     if stage.wants_sky() {
         let found = find_sky_at(seq, plan, offsets, measured_size, args);
         sky_frame = found.as_ref().map(|(_, i)| *i);
@@ -478,8 +592,50 @@ pub fn render(
         stage.set_sky_moving(moving);
     }
 
+    Ok(Opened::Run(
+        Box::new(Run {
+            at: 0,
+            args,
+            fix,
+            n,
+            start,
+            keep,
+            held,
+            fine,
+            hdr_peak,
+            encoder,
+            stage,
+            sky_frame,
+            in_film,
+            run_when,
+            said_aside,
+        }),
+        jobs,
+    ))
+}
+
+/// Develops the photos on `workers` threads and hands them on in order, every photo to every output.
+fn develop(
+    runs: &mut [Run<'_, '_>],
+    jobs: &[Vec<Mutex<Option<RenderJob>>>],
+    (n, workers): (usize, usize),
+    rep: &dyn Reporter,
+) -> Result<(), String> {
+    let window = workers + 2;
+    // Photos every output has already are not rendered (resuming).
+    let wanted: Vec<bool> = (0..n).map(|i| runs.iter().any(|r| r.wants(i))).collect();
+    let start = runs.iter().map(|r| r.start).min().unwrap_or(0);
+    let peaks: Vec<Option<f32>> = runs.iter().map(|r| r.hdr_peak).collect();
+    let state = Mutex::new(State {
+        next: start,
+        written: start,
+        done: BTreeMap::new(),
+        abort: false,
+    });
+    let changed = Condvar::new();
+    let mut error = None;
     std::thread::scope(|scope| {
-        for _ in 0..args.jobs {
+        for _ in 0..workers {
             scope.spawn(|| {
                 loop {
                     let i = {
@@ -497,19 +653,38 @@ pub fn render(
                         s.next - 1
                     };
                     // Kept as it is: nothing to render (the writer keeps it in turn).
-                    if keep.contains(&i) {
+                    if !wanted.get(i).copied().unwrap_or(false) {
                         continue;
                     }
-                    let job = jobs.get(i).and_then(|j| j.lock().ok().and_then(|mut j| j.take()));
-                    let frame = match job {
-                        // A crash in one frame must not leave the writer waiting for it forever.
-                        Some(job) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()))
-                            .map_err(|_| "the renderer crashed".to_owned())
-                            .and_then(|done| frame_of(done.rendered, hdr_peak)),
-                        None => Err("render job missing".into()),
-                    };
+                    let work: Vec<Option<RenderJob>> = jobs
+                        .iter()
+                        .map(|j| j.get(i).and_then(|j| j.lock().ok().and_then(|mut j| j.take())))
+                        .collect();
+                    let there: Vec<bool> = work.iter().map(Option::is_some).collect();
+                    let work: Vec<RenderJob> = work.into_iter().flatten().collect();
+                    let count = work.len();
+                    // A crash in one frame must not leave the writer waiting for it forever.
+                    let mut rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        lapsewerk_develop::shared::run_together(work)
+                    }))
+                    .unwrap_or_else(|_| {
+                        (0..count)
+                            .map(|_| Err("the renderer crashed".to_owned()))
+                            .collect()
+                    })
+                    .into_iter();
+                    let frames = there
+                        .iter()
+                        .zip(&peaks)
+                        .map(|(there, peak)| {
+                            there
+                                .then(|| rendered.next())
+                                .flatten()
+                                .map(|r| frame_of(r, *peak))
+                        })
+                        .collect();
                     if let Ok(mut s) = state.lock() {
-                        s.done.insert(i, frame);
+                        s.done.insert(i, frames);
                     }
                     changed.notify_all();
                 }
@@ -518,7 +693,7 @@ pub fn render(
 
         // Counted from where this run starts, so a resume's speed and time left are right; frames
         // kept as they are count neither (the count is of frames made).
-        let to_make = (start..n).filter(|i| !keep.contains(i)).count();
+        let to_make = wanted.iter().filter(|w| **w).count();
         let mut made = 0;
         rep.progress(Step::Render, 0, to_make);
         for i in start..n {
@@ -530,151 +705,25 @@ pub fn render(
                 error = Some(CANCELLED.to_owned());
                 break;
             }
-            if keep.contains(&i) {
-                let kept = encoder.keep();
-                if let Ok(mut s) = state.lock() {
-                    s.written = i + 1;
-                    if kept.is_err() {
-                        s.abort = true;
-                    }
-                }
-                changed.notify_all();
-                if let Err(e) = kept {
-                    error = Some(e);
-                    break;
-                }
-                continue;
-            }
-            let frame = {
+            let wanted = wanted.get(i).copied().unwrap_or(false);
+            let frames: Vec<Option<Result<Frame, String>>> = if wanted {
                 let Ok(mut s) = state.lock() else {
                     error = Some("worker state poisoned".to_owned());
                     break;
                 };
                 loop {
                     if let Some(f) = s.done.remove(&i) {
-                        break Some(f);
+                        break f;
                     }
                     s = match changed.wait(s) {
                         Ok(s) => s,
-                        Err(_) => break None,
+                        Err(_) => break Vec::new(),
                     };
                 }
+            } else {
+                Vec::new()
             };
-            let result = match frame {
-                Some(Ok((mut rgb, w, h))) => {
-                    // Dust first: it sits on the sensor, in the whole frame, before anything moves.
-                    if let Some(map) = dust {
-                        map.apply_srgb16(&mut rgb, w, h);
-                    }
-                    // Black stays black in a frame shown brighter than shot (before anything blends).
-                    if args.hold_blacks
-                        && let Some(&o) = brightening.get(i)
-                        && o > 0.0
-                    {
-                        let pedestal =
-                            lapsewerk_core::blacks::pedestal(o, lapsewerk_core::blacks::darkest(&rgb, w));
-                        lapsewerk_core::blacks::hold(&mut rgb, pedestal, hdr_peak.map_or(1.0, f64::from));
-                    }
-                    // Regional deflicker on the whole render, so tiles keep their place when cropping.
-                    if let (Some(grid), Some(stops)) = (args.regional, regional.and_then(|r| r.get(i))) {
-                        lapsewerk_core::regional::apply_srgb16(&mut rgb, w, h, grid, stops);
-                    }
-                    // The base look's night: deeper dark tones the further a day-to-night series is
-                    // into the night (SDR; an HDR delivery keeps its own blacks).
-                    if args.base_look
-                        && hdr_peak.is_none()
-                        && let Some(&l) = light.and_then(|l| l.get(i))
-                    {
-                        lapsewerk_core::blacks::deepen(&mut rgb, lapsewerk_core::blacks::night_share(l));
-                    }
-                    if let Some(view) = held.as_ref().and_then(|v| v.get(i)) {
-                        let win = lapsewerk_core::framing::Window {
-                            left: view.left * w as f64,
-                            top: view.top * h as f64,
-                            width: view.width * w as f64,
-                            height: view.height * h as f64,
-                        };
-                        lapsewerk_core::framing::resample(&rgb, w, h, win, v.width, v.height)
-                            .and_then(|data| Image16::new(v.width, v.height, data))
-                            .ok_or_else(|| format!("frame {}: cannot scale the view", i + 1))
-                            .and_then(|frame| {
-                                stage
-                                    .push(i, frame)
-                                    .into_iter()
-                                    .try_for_each(|f| encoder.push(&f.data, f.width))
-                            })
-                    } else if w < v.width || h < v.height {
-                        Err(format!(
-                            "frame {} renders {w}×{h}, smaller than the {}×{} video",
-                            i + 1,
-                            v.width,
-                            v.height
-                        ))
-                    } else {
-                        if let Some(mv) = args.framing {
-                            let view = mv.at_frame(i, n);
-                            let aspect = v.width as f64 / v.height as f64;
-                            let mut win = lapsewerk_core::framing::window(view, w as f64, h as f64, aspect);
-                            if let Some(c) = motion.and_then(|m| m.get(i)) {
-                                let scale = lapsewerk_core::stabilize::SIZE as f64;
-                                win.left =
-                                    (win.left - c.0 * w as f64 / scale).clamp(0.0, w as f64 - win.width);
-                                win.top =
-                                    (win.top - c.1 * h as f64 / scale).clamp(0.0, h as f64 - win.height);
-                            }
-                            lapsewerk_core::framing::resample(&rgb, w, h, win, v.width, v.height)
-                                .and_then(|data| Image16::new(v.width, v.height, data))
-                                .ok_or_else(|| format!("frame {}: cannot scale the view", i + 1))
-                                .and_then(|frame| {
-                                    stage
-                                        .push(i, frame)
-                                        .into_iter()
-                                        .try_for_each(|f| encoder.push(&f.data, f.width))
-                                })
-                        } else {
-                            let mut left = offset(w - v.width, args.position.0);
-                            let mut top = offset(h - v.height, args.position.1);
-                            // Stabilization: the crop moves against the shake (thumb pixels scaled to this
-                            // render), by whole pixels (no resampling, so no sharpness changing frame to
-                            // frame), never past the frame.
-                            let shake = motion.and_then(|m| m.get(i)).map(|c| {
-                                let scale = lapsewerk_core::stabilize::SIZE as f64;
-                                (c.0 * w as f64 / scale, c.1 * h as f64 / scale)
-                            });
-                            // Sub-pixel (asked for): the exact shift, resampled 1:1 (Lanczos). Steadier,
-                            // at the cost of a slightly softer picture that varies a little frame to frame.
-                            let sub = shake.filter(|_| fine).map(|(dx, dy)| {
-                                let win = lapsewerk_core::framing::Window {
-                                    left: (left as f64 - dx).clamp(0.0, (w - v.width) as f64),
-                                    top: (top as f64 - dy).clamp(0.0, (h - v.height) as f64),
-                                    width: v.width as f64,
-                                    height: v.height as f64,
-                                };
-                                lapsewerk_core::framing::resample(&rgb, w, h, win, v.width, v.height)
-                                    .and_then(|data| Image16::new(v.width, v.height, data))
-                                    .ok_or_else(|| format!("frame {}: cannot shift the crop", i + 1))
-                            });
-                            if let Some((dx, dy)) = shake.filter(|_| !fine) {
-                                left = left
-                                    .saturating_add_signed(-(dx.round() as isize))
-                                    .min(w - v.width);
-                                top = top
-                                    .saturating_add_signed(-(dy.round() as isize))
-                                    .min(h - v.height);
-                            }
-                            sub.unwrap_or_else(|| crop(&rgb, w, left, top, v.width, v.height))
-                                .and_then(|frame| {
-                                    stage
-                                        .push(i, frame)
-                                        .into_iter()
-                                        .try_for_each(|f| encoder.push(&f.data, f.width))
-                                })
-                        }
-                    }
-                }
-                Some(Err(e)) => Err(format!("frame {}: {e}", i + 1)),
-                None => Err("worker state poisoned".into()),
-            };
+            let result = hand_on(runs, i, frames);
             if let Ok(mut s) = state.lock() {
                 s.written = i + 1;
                 if result.is_err() {
@@ -686,102 +735,308 @@ pub fn render(
                 error = Some(e);
                 break;
             }
-            made += 1;
-            rep.progress(Step::Render, made, to_make);
+            if wanted {
+                made += 1;
+                rep.progress(Step::Render, made, to_make);
+            }
         }
     });
+    // (Dropping the encoders deletes the partial movies.)
+    error.map_or(Ok(()), Err)
+}
 
-    if let Some(e) = error {
-        // Dropping the encoder deletes the partial movie.
-        return Err(e);
+/// One photo's renders to their outputs, side by side when there are several.
+fn hand_on(
+    runs: &mut [Run<'_, '_>],
+    i: usize,
+    frames: Vec<Option<Result<Frame, String>>>,
+) -> Result<(), String> {
+    let mut frames = frames.into_iter();
+    if let [run] = runs {
+        return run.take(i, frames.next().flatten());
     }
-    for f in stage.finish() {
-        encoder.push(&f.data, f.width)?;
+    let count = runs.len();
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = runs
+            .iter_mut()
+            .map(|run| {
+                let frame = frames.next().flatten();
+                let out = run.args.out.clone();
+                scope.spawn(move || {
+                    run.take(i, frame)
+                        .map_err(|e| format!("output {} of {count} ({}): {e}", run.at + 1, out.display()))
+                })
+            })
+            .collect();
+        parts
+            .into_iter()
+            .map(|p| {
+                p.join()
+                    .unwrap_or_else(|_| Err("writing a frame crashed".to_owned()))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .collect()
+    })
+}
+
+impl Run<'_, '_> {
+    /// Whether photo `i` is rendered (not there already, resuming).
+    fn wants(&self, i: usize) -> bool {
+        i >= self.start && !self.keep.contains(&i)
     }
-    let clip = encoder.clip;
-    if args.sequence {
-        clip.save(&args.out);
-    }
-    let astro = args.astro;
-    if args.denoise.is_some() || args.blend > 1 || astro != crate::stage::AstroParams::default() {
-        let what = [
-            astro.light_pollution.map(|(_, amount)| {
-                let missed = if stage.unfitted > 0 {
-                    format!(
-                        " ({} frames could not be fitted, left as they were)",
-                        stage.unfitted
-                    )
-                } else {
-                    String::new()
-                };
-                format!("light pollution {:.0} % out{missed}", amount * 100.0)
-            }),
-            astro.reduce_stars.map(|amount| {
-                format!(
-                    "stars dimmed by {:.0} % ({:.0} a frame)",
-                    amount * 100.0,
-                    stage.stars as f64 / n as f64
-                )
-            }),
-            astro.trails.map(|t| {
-                if t == 0 {
-                    "star trails (endless)".to_owned()
-                } else {
-                    format!("star trails fading over {t} frames")
+
+    /// Photo `i` as rendered (`None`: not rendered, there already), corrected, cropped and handed on.
+    fn take(&mut self, i: usize, frame: Option<Result<Frame, String>>) -> Result<(), String> {
+        if i < self.start {
+            return Ok(());
+        }
+        if self.keep.contains(&i) {
+            return self.encoder.keep();
+        }
+        let Corrections {
+            brightening,
+            dust,
+            regional,
+            motion,
+            light,
+            ..
+        } = self.fix;
+        let Self {
+            args,
+            n,
+            ref held,
+            fine,
+            hdr_peak,
+            ref mut encoder,
+            ref mut stage,
+            ..
+        } = *self;
+        let v = args.video;
+        let (mut rgb, w, h) = match frame {
+            Some(Ok(f)) => f,
+            Some(Err(e)) => return Err(format!("frame {}: {e}", i + 1)),
+            None => return Err("render job missing".into()),
+        };
+
+        // Dust first: it sits on the sensor, in the whole frame, before anything moves.
+        if let Some(map) = dust {
+            map.apply_srgb16(&mut rgb, w, h);
+        }
+        // Black stays black in a frame shown brighter than shot (before anything blends).
+        if args.hold_blacks
+            && let Some(&o) = brightening.get(i)
+            && o > 0.0
+        {
+            let pedestal = lapsewerk_core::blacks::pedestal(o, lapsewerk_core::blacks::darkest(&rgb, w));
+            lapsewerk_core::blacks::hold(&mut rgb, pedestal, hdr_peak.map_or(1.0, f64::from));
+        }
+        // Regional deflicker on the whole render, so tiles keep their place when cropping.
+        if let (Some(grid), Some(stops)) = (args.regional, regional.and_then(|r| r.get(i))) {
+            lapsewerk_core::regional::apply_srgb16(&mut rgb, w, h, grid, stops);
+        }
+        // The base look's night: deeper dark tones the further a day-to-night series is
+        // into the night (SDR; an HDR delivery keeps its own blacks).
+        if args.base_look
+            && hdr_peak.is_none()
+            && let Some(&l) = light.and_then(|l| l.get(i))
+        {
+            lapsewerk_core::blacks::deepen(&mut rgb, lapsewerk_core::blacks::night_share(l));
+        }
+        if let Some(view) = held.as_ref().and_then(|v| v.get(i)) {
+            let win = lapsewerk_core::framing::Window {
+                left: view.left * w as f64,
+                top: view.top * h as f64,
+                width: view.width * w as f64,
+                height: view.height * h as f64,
+            };
+            lapsewerk_core::framing::resample(&rgb, w, h, win, v.width, v.height)
+                .and_then(|data| Image16::new(v.width, v.height, data))
+                .ok_or_else(|| format!("frame {}: cannot scale the view", i + 1))
+                .and_then(|frame| {
+                    stage
+                        .push(i, frame)
+                        .into_iter()
+                        .try_for_each(|f| encoder.push(&f.data, f.width))
+                })
+        } else if w < v.width || h < v.height {
+            Err(format!(
+                "frame {} renders {w}×{h}, smaller than the {}×{} video",
+                i + 1,
+                v.width,
+                v.height
+            ))
+        } else {
+            if let Some(mv) = args.framing {
+                let view = mv.at_frame(i, n);
+                let aspect = v.width as f64 / v.height as f64;
+                let mut win = lapsewerk_core::framing::window(view, w as f64, h as f64, aspect);
+                if let Some(c) = motion.and_then(|m| m.get(i)) {
+                    let scale = lapsewerk_core::stabilize::SIZE as f64;
+                    win.left = (win.left - c.0 * w as f64 / scale).clamp(0.0, w as f64 - win.width);
+                    win.top = (win.top - c.1 * h as f64 / scale).clamp(0.0, h as f64 - win.height);
                 }
-            }),
-            args.denoise.map(|d| {
-                format!(
-                    "denoise {} frames each side (tolerance {})",
-                    d.radius, d.tolerance
-                )
-            }),
-            (args.blend > 1).then(|| format!("blend {} frames", args.blend)),
-            (astro.light_pollution.is_some() || astro.reduce_stars.is_some() || astro.trails.is_some()).then(
-                || {
-                    stage.sky_share().map_or_else(
-                        || "no sky found (looked in 5 frames): in the sky area given".to_owned(),
-                        |c| match sky_frame.filter(|i| *i > 0) {
-                            // Found in a later frame: said, as a camera that moves would want to know.
-                            Some(i) => format!(
-                                "in the sky found in frame {} (none in the first): {:.0} % of the frame",
-                                i + 1,
-                                c * 100.0
-                            ),
-                            None => format!("in the sky found ({:.0} % of the frame)", c * 100.0),
-                        },
+                lapsewerk_core::framing::resample(&rgb, w, h, win, v.width, v.height)
+                    .and_then(|data| Image16::new(v.width, v.height, data))
+                    .ok_or_else(|| format!("frame {}: cannot scale the view", i + 1))
+                    .and_then(|frame| {
+                        stage
+                            .push(i, frame)
+                            .into_iter()
+                            .try_for_each(|f| encoder.push(&f.data, f.width))
+                    })
+            } else {
+                let mut left = offset(w - v.width, args.position.0);
+                let mut top = offset(h - v.height, args.position.1);
+                // Stabilization: the crop moves against the shake (thumb pixels scaled to this
+                // render), by whole pixels (no resampling, so no sharpness changing frame to
+                // frame), never past the frame.
+                let shake = motion.and_then(|m| m.get(i)).map(|c| {
+                    let scale = lapsewerk_core::stabilize::SIZE as f64;
+                    (c.0 * w as f64 / scale, c.1 * h as f64 / scale)
+                });
+                // Sub-pixel (asked for): the exact shift, resampled 1:1 (Lanczos). Steadier,
+                // at the cost of a slightly softer picture that varies a little frame to frame.
+                let sub = shake.filter(|_| fine).map(|(dx, dy)| {
+                    let win = lapsewerk_core::framing::Window {
+                        left: (left as f64 - dx).clamp(0.0, (w - v.width) as f64),
+                        top: (top as f64 - dy).clamp(0.0, (h - v.height) as f64),
+                        width: v.width as f64,
+                        height: v.height as f64,
+                    };
+                    lapsewerk_core::framing::resample(&rgb, w, h, win, v.width, v.height)
+                        .and_then(|data| Image16::new(v.width, v.height, data))
+                        .ok_or_else(|| format!("frame {}: cannot shift the crop", i + 1))
+                });
+                if let Some((dx, dy)) = shake.filter(|_| !fine) {
+                    left = left
+                        .saturating_add_signed(-(dx.round() as isize))
+                        .min(w - v.width);
+                    top = top
+                        .saturating_add_signed(-(dy.round() as isize))
+                        .min(h - v.height);
+                }
+                sub.unwrap_or_else(|| crop(&rgb, w, left, top, v.width, v.height))
+                    .and_then(|frame| {
+                        stage
+                            .push(i, frame)
+                            .into_iter()
+                            .try_for_each(|f| encoder.push(&f.data, f.width))
+                    })
+            }
+        }
+    }
+
+    /// The rest once every photo went through: the frames held back, the file closed, what is said of it.
+    fn finish(
+        self,
+        seq: &Sequence,
+        started: Instant,
+        rep: &dyn Reporter,
+    ) -> Result<std::path::PathBuf, String> {
+        let Self {
+            args,
+            fix: self_fix,
+            n,
+            mut encoder,
+            mut stage,
+            sky_frame,
+            in_film,
+            run_when,
+            said_aside,
+            ..
+        } = self;
+        let light = self_fix.light;
+        let v = args.video;
+        for f in stage.finish() {
+            encoder.push(&f.data, f.width)?;
+        }
+        let Out { sink, clip, .. } = encoder;
+        if args.sequence {
+            clip.save(&args.out);
+        }
+        let astro = args.astro;
+        if args.denoise.is_some() || args.blend > 1 || astro != crate::stage::AstroParams::default() {
+            let what = [
+                astro.light_pollution.map(|(_, amount)| {
+                    let missed = if stage.unfitted > 0 {
+                        format!(
+                            " ({} frames could not be fitted, left as they were)",
+                            stage.unfitted
+                        )
+                    } else {
+                        String::new()
+                    };
+                    format!("light pollution {:.0} % out{missed}", amount * 100.0)
+                }),
+                astro.reduce_stars.map(|amount| {
+                    format!(
+                        "stars dimmed by {:.0} % ({:.0} a frame)",
+                        amount * 100.0,
+                        stage.stars as f64 / n as f64
                     )
-                },
-            ),
-        ];
-        if stage.sky_moved() {
-            rep.note(if astro.trails_area.is_some() {
+                }),
+                astro.trails.map(|t| {
+                    if t == 0 {
+                        "star trails (endless)".to_owned()
+                    } else {
+                        format!("star trails fading over {t} frames")
+                    }
+                }),
+                args.denoise.map(|d| {
+                    format!(
+                        "denoise {} frames each side (tolerance {})",
+                        d.radius, d.tolerance
+                    )
+                }),
+                (args.blend > 1).then(|| format!("blend {} frames", args.blend)),
+                (astro.light_pollution.is_some() || astro.reduce_stars.is_some() || astro.trails.is_some())
+                    .then(|| {
+                        stage.sky_share().map_or_else(
+                            || "no sky found (looked in 5 frames): in the sky area given".to_owned(),
+                            |c| match sky_frame.filter(|i| *i > 0) {
+                                // Found in a later frame: said, as a camera that moves would want to know.
+                                Some(i) => format!(
+                                    "in the sky found in frame {} (none in the first): {:.0} % of the frame",
+                                    i + 1,
+                                    c * 100.0
+                                ),
+                                None => format!("in the sky found ({:.0} % of the frame)", c * 100.0),
+                            },
+                        )
+                    }),
+            ];
+            if stage.sky_moved() {
+                rep.note(if astro.trails_area.is_some() {
                 "note:          the sky lies elsewhere in later frames (the camera pans or tracks the stars): star trails keep within the area given (--sky) as well as the first frame's sky"
             } else {
                 "warning:       the sky lies elsewhere in later frames (the camera pans or tracks the stars): star trails form in the first frame's sky, foreground lights that move into it leave trails; --sky (top share) keeps them out"
             });
+            }
+            rep.note(&format!(
+                "frame stage:   {}; {:.2} s/frame",
+                what.into_iter().flatten().collect::<Vec<_>>().join(", "),
+                stage.time.as_secs_f64() / n as f64
+            ));
         }
-        rep.note(&format!(
-            "frame stage:   {}; {:.2} s/frame",
-            what.into_iter().flatten().collect::<Vec<_>>().join(", "),
-            stage.time.as_secs_f64() / n as f64
-        ));
-    }
-    if let Some(t) = stage.transients() {
-        for line in transient_words(args, t, n) {
-            rep.note(&line);
+        if let Some(d) = stage.followed() {
+            rep.note(&followed_words(args, d, n));
         }
-    }
-    // Repairs can add frames (gaps filled): the movie's length is what was written.
-    let written = usize::try_from(sink.frames()).unwrap_or(n);
-    let clip_line = clip.words();
-    if let Some(line) = &clip_line {
-        rep.note(line);
-    }
-    if args.sharpen_night.is_some() && args.sharpen <= 0.0 {
-        rep.note("note:          --sharpen-night only acts with --sharpen: ignored");
-    }
-    rep.note(&if args.sharpen > 0.0 {
+        if let Some(t) = stage.transients() {
+            for line in transient_words(args, t, n) {
+                rep.note(&line);
+            }
+        }
+        // Repairs can add frames (gaps filled): the movie's length is what was written.
+        let written = usize::try_from(sink.frames()).unwrap_or(n);
+        let clip_line = clip.words();
+        if let Some(line) = &clip_line {
+            rep.note(line);
+        }
+        if args.sharpen_night.is_some() && args.sharpen <= 0.0 {
+            rep.note("note:          --sharpen-night only acts with --sharpen: ignored");
+        }
+        rep.note(&if args.sharpen > 0.0 {
         format!(
             "sharpen:       {} at the video's size{}; edges only: the noise of flat areas is left alone, and each pixel is held near its neighbours (no dark rings, at most faint seams beside very bright lights)",
             args.sharpen,
@@ -808,24 +1063,24 @@ pub fn render(
     } else {
         "sharpen:       off".to_owned()
     });
-    if !args.repair.is_empty() {
-        rep.note(&format!(
-            "repairs:       {} odd frame(s) replaced, {} frame(s) put into gaps",
-            args.repair.replace.len(),
-            args.repair.fill.iter().map(|(_, m)| m).sum::<usize>()
-        ));
-    }
-    let light = sink.light_level();
-    let total = match &sink {
-        Sink::Frames(w) => w.frames_total() as u64,
-        Sink::Movie(e) => e.frames(),
-        Sink::Film(_) => 0,
-    };
-    if let Sink::Frames(w) = &sink {
-        note_past_end(w, rep, &said_aside);
-    }
-    if in_film {
-        rep.note(&format!(
+        if !args.repair.is_empty() {
+            rep.note(&format!(
+                "repairs:       {} odd frame(s) replaced, {} frame(s) put into gaps",
+                args.repair.replace.len(),
+                args.repair.fill.iter().map(|(_, m)| m).sum::<usize>()
+            ));
+        }
+        let light = sink.light_level();
+        let total = match &sink {
+            Sink::Frames(w) => w.frames_total() as u64,
+            Sink::Movie(e) => e.frames(),
+            Sink::Film(_) => 0,
+        };
+        if let Sink::Frames(w) = &sink {
+            note_past_end(w, rep, &said_aside);
+        }
+        if in_film {
+            rep.note(&format!(
             "scene:         {written} frame{} into the film ({:.1} s; rendered in {:.1} s, {:.2} s/frame with {} job(s))",
             if written == 1 { "" } else { "s" },
             written as f64 * f64::from(v.fps_den) / f64::from(v.fps_num),
@@ -833,14 +1088,14 @@ pub fn render(
             started.elapsed().as_secs_f64() / n as f64,
             args.jobs
         ));
-        return Ok(args.out.clone());
-    }
-    let path = sink.finish()?;
-    if args.sequence {
-        note_delivery(&path, seq, args, &run_when, clip_line.as_deref())?;
-    }
-    if let Some(l) = light {
-        rep.note(&format!(
+            return Ok(args.out.clone());
+        }
+        let path = sink.finish()?;
+        if args.sequence {
+            note_delivery(&path, seq, args, &run_when, clip_line.as_deref())?;
+        }
+        if let Some(l) = light {
+            rep.note(&format!(
             "HDR10 light:   MaxCLL {} cd/m², MaxFALL {} cd/m² (measured over {} of {} frame(s){}{})",
             l.max_cll,
             l.max_fall,
@@ -857,42 +1112,42 @@ pub fn render(
                 "; written into the movie"
             }
         ));
-    }
-    let elapsed = started.elapsed().as_secs_f64();
-    rep.note(&format!(
-        "{}{} ({}×{}, {} frame{}, {:.1} s; rendered in {elapsed:.1} s, {:.2} s/frame with {} job(s))",
-        if args.sequence {
-            "frames:        "
-        } else {
-            "movie:         "
-        },
-        path.display(),
-        v.width,
-        v.height,
-        written,
-        if written == 1 { "" } else { "s" },
-        written as f64 * f64::from(v.fps_den) / f64::from(v.fps_num),
-        elapsed / n as f64,
-        args.jobs
-    ));
-    if args.sequence {
-        let curve = match (args.frame_format, v.transfer) {
-            (lapsewerk_video::frames::FrameFormat::Exr, t) => {
-                if t.is_hdr() {
-                    "linear display light, Rec. 2020"
-                } else {
-                    "linear display light, Rec. 709"
-                }
-            }
-            (_, t) => match t {
-                lapsewerk_video::Transfer::Srgb => "sRGB",
-                lapsewerk_video::Transfer::Rec709 => "Rec. 709 (BT.1886)",
-                lapsewerk_video::Transfer::Pq { .. } => "PQ, Rec. 2020",
-                lapsewerk_video::Transfer::Hlg { .. } => "HLG, Rec. 2020",
-            },
-        };
-        // As the movie's line: kind, size, rate, count, timecode, curve.
+        }
+        let elapsed = started.elapsed().as_secs_f64();
         rep.note(&format!(
+            "{}{} ({}×{}, {} frame{}, {:.1} s; rendered in {elapsed:.1} s, {:.2} s/frame with {} job(s))",
+            if args.sequence {
+                "frames:        "
+            } else {
+                "movie:         "
+            },
+            path.display(),
+            v.width,
+            v.height,
+            written,
+            if written == 1 { "" } else { "s" },
+            written as f64 * f64::from(v.fps_den) / f64::from(v.fps_num),
+            elapsed / n as f64,
+            args.jobs
+        ));
+        if args.sequence {
+            let curve = match (args.frame_format, v.transfer) {
+                (lapsewerk_video::frames::FrameFormat::Exr, t) => {
+                    if t.is_hdr() {
+                        "linear display light, Rec. 2020"
+                    } else {
+                        "linear display light, Rec. 709"
+                    }
+                }
+                (_, t) => match t {
+                    lapsewerk_video::Transfer::Srgb => "sRGB",
+                    lapsewerk_video::Transfer::Rec709 => "Rec. 709 (BT.1886)",
+                    lapsewerk_video::Transfer::Pq { .. } => "PQ, Rec. 2020",
+                    lapsewerk_video::Transfer::Hlg { .. } => "HLG, Rec. 2020",
+                },
+            };
+            // As the movie's line: kind, size, rate, count, timecode, curve.
+            rep.note(&format!(
             "delivery:      {} frames, {}x{}, {:.3} fps ({}/{}), {written} frame{}, timecode {}, curve {curve}; all details in {} beside them",
             args.frame_format.name(),
             v.width,
@@ -904,17 +1159,18 @@ pub fn render(
             timecode_range(&v, written),
             lapsewerk_video::frames::INFO_FILE
         ));
-    } else {
-        rep.note(&format!("delivery:      {}", movie_delivery(&v, written)));
-        // A timecode is asked for an edit or a broadcast, which expect Rec. 709: sRGB is the
-        // default for HEVC (to share), said here rather than found in the grade.
-        if v.timecode.is_some() && matches!(v.transfer, lapsewerk_video::Transfer::Srgb) {
-            rep.note(
+        } else {
+            rep.note(&format!("delivery:      {}", movie_delivery(&v, written)));
+            // A timecode is asked for an edit or a broadcast, which expect Rec. 709: sRGB is the
+            // default for HEVC (to share), said here rather than found in the grade.
+            if v.timecode.is_some() && matches!(v.transfer, lapsewerk_video::Transfer::Srgb) {
+                rep.note(
                 "note:          the curve is sRGB (the default for sharing); an edit or broadcast with this timecode most likely expects Rec. 709: --transfer rec709",
             );
+            }
         }
+        Ok(path)
     }
-    Ok(path)
 }
 
 /// How many video frames `n` photos make: with those put into gaps and in between.
@@ -948,6 +1204,32 @@ fn every_frame(frames: &[usize]) -> String {
         .map(|&(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// How the noise reduction followed the stars, for the log.
+fn followed_words(args: &RenderArgs, d: &crate::stage::FollowDone, n: usize) -> String {
+    if d.no_sky {
+        return "night sky:     no sky found (looked in 5 frames): the stars are not followed, only what stands still is averaged".to_owned();
+    }
+    let left: Vec<usize> = d.left.iter().map(|f| f * (args.tween + 1)).collect();
+    let mut words = if d.frames == 0 {
+        "night sky:     too few stars (clouds, twilight, daylight): the sky is left as it is in every frame"
+            .to_owned()
+    } else {
+        format!(
+            "night sky:     noise averaged along the stars in {} frame(s), {:.1} others each on average ({} stars found again a frame)",
+            d.frames,
+            d.neighbours as f64 / d.frames as f64,
+            d.stars / d.frames
+        )
+    };
+    if d.frames > 0 && !left.is_empty() {
+        words.push_str(&format!(
+            "; too few stars (clouds, twilight), sky left as it is, in video frame(s) {} (from 1)",
+            every_frame(&left)
+        ));
+    }
+    format!("{words}; {:.2} s/frame", d.time.as_secs_f64() / n.max(1) as f64)
 }
 
 /// What was taken out of the sky, for the log: how much, and in which video frames (from 1).
@@ -1082,6 +1364,7 @@ fn used_only(text: &str) -> String {
     text.replace(&format!(" transients: {off:?},"), "")
         .replace(&format!(" fade: {unfaded:?},"), "")
         .replace(" hold_disc: false,", "")
+        .replace(" denoise_stars: false,", "")
 }
 
 /// The render's settings in words, one `name: value` a line, for a refused resume to say which
@@ -1161,6 +1444,9 @@ fn args_in_words(args: &RenderArgs, n: usize) -> Vec<String> {
             },
             if args.transients.birds { "out" } else { "kept" }
         ));
+    }
+    if args.denoise_stars {
+        words.push("denoise: along the stars".to_owned());
     }
     if args.hold_disc {
         words.push("hold disc: on".to_owned());
@@ -1848,8 +2134,8 @@ impl ColourClip {
 }
 
 /// The sink as the render loop writes to it, with the frames counted for [`ColourClip`].
-struct Out<'a, 'f> {
-    sink: &'a mut Sink<'f>,
+struct Out<'f> {
+    sink: Sink<'f>,
     /// The fade and the video's length in frames, when it has one.
     fade: Option<(crate::film::Fade, usize, crate::film::Dimmer)>,
     clip: ColourClip,
@@ -1861,7 +2147,7 @@ struct Out<'a, 'f> {
     earlier: Vec<(usize, [(f32, usize); 2])>,
 }
 
-impl Out<'_, '_> {
+impl Out<'_> {
     fn keep(&mut self) -> Result<(), String> {
         let frame = usize::try_from(self.sink.frames()).unwrap_or(usize::MAX);
         if let Some(e) = self.earlier.iter().find(|e| e.0 == frame) {
@@ -2216,6 +2502,12 @@ fn timecode_range(v: &lapsewerk_video::VideoSettings, written: usize) -> String 
 /// The crop offset for `excess` pixels at `position` (0: start, 1: end).
 fn offset(excess: usize, position: f64) -> usize {
     ((excess as f64 * position.clamp(0.0, 1.0)).round() as usize).min(excess)
+}
+
+/// A frame developed as 16-bit sRGB.
+pub(crate) fn image_of(rendered: Result<lapsewerk_develop::Rendered, String>) -> Result<Image16, String> {
+    let (rgb, w, h) = frame_of(rendered, None)?;
+    Image16::new(w, h, rgb).ok_or_else(|| "an empty frame".to_owned())
 }
 
 /// A render as the 16-bit frame the stages carry: SDR as rendered; HDR (linear float, up to `peak`)

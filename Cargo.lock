@@ -4756,7 +4756,7 @@ dependencies = [
 
 [[package]]
 name = "lapsewerk-app"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "chrono",
  "eframe",
@@ -4773,7 +4773,7 @@ dependencies = [
 
 [[package]]
 name = "lapsewerk-cli"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "ctrlc",
  "lapsewerk-core",
@@ -4784,11 +4784,11 @@ dependencies = [
 
 [[package]]
 name = "lapsewerk-core"
-version = "0.4.6"
+version = "0.4.7"
 
 [[package]]
 name = "lapsewerk-develop"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "lapsewerk-core",
  "lightcraft-codecs",
@@ -4803,7 +4803,7 @@ dependencies = [
 
 [[package]]
 name = "lapsewerk-studio"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "chrono",
  "lapsewerk-core",
@@ -4814,7 +4814,7 @@ dependencies = [
 
 [[package]]
 name = "lapsewerk-video"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "chrono",
  "flate2",

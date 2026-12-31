@@ -160,6 +160,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         ui.add_space(26.0);
                         new_project(app, ui);
                         ui.add_space(12.0);
+                        automatic(app, ui);
+                        ui.add_space(12.0);
                         calibrate(app, ui);
                         lens_database(app, ui);
                         if !app.queue.jobs.is_empty() || !app.queue.film.scenes.is_empty() {
@@ -416,6 +418,27 @@ fn new_project(app: &mut App, ui: &mut egui::Ui) {
     {
         app.open_folder(&folder);
     }
+}
+
+/// The one-click video: a folder, and nothing else to do.
+fn automatic(app: &mut App, ui: &mut egui::Ui) {
+    let t = app.lang.t();
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(theme::secondary(t.auto_folder)).clicked()
+                    && let Some(folder) = rfd::FileDialog::new().set_title(t.auto_card).pick_folder()
+                {
+                    app.auto_folder(&folder);
+                }
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    ui.label(RichText::new(t.auto_card).size(16.0).strong());
+                    ui.add(egui::Label::new(theme::muted(t.auto_card_hint)).wrap());
+                });
+            });
+        });
+    });
 }
 
 fn recent_grid(app: &mut App, ui: &mut egui::Ui) {

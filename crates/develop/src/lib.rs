@@ -22,6 +22,7 @@ pub mod camera_profile;
 pub mod lens_db;
 pub mod masks;
 pub mod project;
+pub mod shared;
 pub mod xmp_profile;
 
 use lightcraft_engine::Session;
@@ -347,6 +348,8 @@ pub struct Sequence {
     wb_smooth: (WbSmooth, f64),
     /// Which sidecars could be read ([`Self::sidecar_readable`]), with the file's time and size then.
     readable: Mutex<BTreeMap<PathBuf, SidecarLook>>,
+    /// Automatic keyframes follow the edited ones here only ([`Self::leave_sidecars`]).
+    sidecars_left: bool,
 }
 
 impl Sequence {
@@ -438,6 +441,7 @@ impl Sequence {
             own_profiles: Vec::new(),
             profile_as_shot: Mutex::new(BTreeMap::new()),
             readable: Mutex::new(BTreeMap::new()),
+            sidecars_left: false,
             hs_ranges: Vec::new(),
             skies: SkyCache::default(),
             edited_elsewhere: std::sync::atomic::AtomicBool::new(false),
@@ -1309,6 +1313,33 @@ impl Sequence {
         saved
     }
 
+    /// As [`Self::save_keyframe`], but without writing its sidecar.
+    fn set_keyframe(&mut self, frame: usize, settings: DevelopSettings) -> Result<(), Error> {
+        use lightcraft_engine::catalog::Op;
+        let id = self.photo(frame)?;
+        let op = Op::SetDevelop {
+            id,
+            settings: Arc::new(self.with_own_profile(frame, settings)),
+            label: "Lapsewerk keyframe".into(),
+            edited: None,
+        };
+        let set = self.session.catalog.apply(op);
+        self.keep_camera_profile(id);
+        set.map(|_| ()).map_err(|e| Error::Sidecar(e.to_string()))
+    }
+
+    /// From now on the auto transition ([`Self::auto_transition_along`]) sets the keyframes that follow the
+    /// edited ones in this sequence only: the files beside the photos stay as they are.
+    pub fn leave_sidecars(&mut self) {
+        self.sidecars_left = true;
+    }
+
+    /// Whether the files beside the photos stay as they are ([`Self::leave_sidecars`]).
+    #[must_use]
+    pub fn sidecars_left(&self) -> bool {
+        self.sidecars_left
+    }
+
     /// The XMP sidecar of `frame`, if it has one.
     #[must_use]
     pub fn sidecar(&self, frame: usize) -> Option<PathBuf> {
@@ -1551,6 +1582,11 @@ impl Sequence {
                 .sidecar(f)
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .and_then(|t| label_in(&t));
+            if self.sidecars_left {
+                self.set_keyframe(f, plan.settings(at, 0.0))?;
+                done.push(f);
+                continue;
+            }
             self.save_keyframe(f, plan.settings(at, 0.0))?;
             if let Some(label) = label {
                 let _ = self.keep_label(f, &label);

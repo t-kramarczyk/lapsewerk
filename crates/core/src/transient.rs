@@ -229,7 +229,8 @@ impl Motion {
 
 /// How the stars of `a` moved in `b` (both the brightest, frames `w × h`): `None` with too few that agree
 /// (clouds, twilight).
-fn star_motion(a: &[(f64, f64)], b: &[(f64, f64)], w: usize, h: usize) -> Option<Motion> {
+#[must_use]
+pub fn star_motion(a: &[(f64, f64)], b: &[(f64, f64)], w: usize, h: usize) -> Option<Motion> {
     let reach = 24.0 * (w as f64 / 1920.0).max(0.5);
     // Every pair near enough votes for its shift; the shift most agree on (within 2 pixels, the
     // turning of the sky allowed for by looking in parts of the frame) starts the fit.
@@ -284,6 +285,8 @@ fn star_motion(a: &[(f64, f64)], b: &[(f64, f64)], w: usize, h: usize) -> Option
 pub struct Look {
     pub image: Image16,
     luma: Plane,
+    /// The stars in the sky, brightest first.
+    pub found: Vec<astro::Star>,
     stars: Vec<(f64, f64)>,
 }
 
@@ -292,17 +295,36 @@ impl Look {
     #[must_use]
     pub fn new(image: Image16, sky: &SkyMatte, night: bool) -> Self {
         let luma = soft_luma(&image);
-        let stars = if night {
+        let mut found = if night {
             astro::find_stars(&image, &StarParams::default())
-                .iter()
-                .filter(|s| astro::sky_at(sky, s.x.max(0.0) as usize, s.y.max(0.0) as usize) >= 0.5)
-                .take(500)
-                .map(|s| (f64::from(s.x), f64::from(s.y)))
-                .collect()
         } else {
             Vec::new()
         };
-        Self { image, luma, stars }
+        found.retain(|s| astro::sky_at(sky, s.x.max(0.0) as usize, s.y.max(0.0) as usize) >= 0.5);
+        let stars = found
+            .iter()
+            .take(500)
+            .map(|s| (f64::from(s.x), f64::from(s.y)))
+            .collect();
+        Self {
+            image,
+            luma,
+            found,
+            stars,
+        }
+    }
+
+    /// How much brighter the place is than in the frame `by` (encoded); `None` outside the frame.
+    #[must_use]
+    pub fn excess(&self, x: f32, y: f32, by: Beside<'_>) -> Option<f32> {
+        if x < 0.0 || y < 0.0 || x >= self.luma.w as f32 || y >= self.luma.h as f32 {
+            return None;
+        }
+        let (nx, ny) = by.place(f64::from(x), f64::from(y));
+        Some(
+            self.luma.at(x.round() as isize, y.round() as isize)
+                - by.look.luma.at(nx.round() as isize, ny.round() as isize),
+        )
     }
 
     /// A frame nothing is looked for in.
@@ -315,6 +337,7 @@ impl Look {
                 p: Vec::new(),
             },
             stars: Vec::new(),
+            found: Vec::new(),
             image,
         }
     }

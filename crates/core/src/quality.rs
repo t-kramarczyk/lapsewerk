@@ -22,6 +22,58 @@ pub fn outliers(values: &[Option<f64>], threshold: f64) -> Vec<usize> {
     without_runs(&odd_frames(values, threshold, &first))
 }
 
+/// Those of [`outliers`] that are light added for a moment beyond doubt (a flash, headlights), one frame or two:
+/// brighter than each of the three frames on either side by more than `threshold`, while these run on so
+/// steadily that the frame can be made from them. A cloud before the sun, the sun between clouds, dusk in few
+/// photos far apart stand out from their neighbours too, but among neighbours that move themselves; a darker
+/// frame may be a cloud.
+#[must_use]
+pub fn surely_odd(values: &[Option<f64>], threshold: f64) -> Vec<usize> {
+    let odd = outliers(values, threshold);
+    let n = values.len();
+    let at = |j: usize| values.get(j).copied().flatten().filter(|v| v.is_finite());
+    let mut out = Vec::new();
+    for width in 1..=2 {
+        for i in 2..n.saturating_sub(width + 1) {
+            let own: Vec<f64> = (i..i + width).filter_map(at).collect();
+            let sides = [i.saturating_sub(3)..i, i + width..(i + width + 3).min(n)];
+            let around: Vec<(f64, f64)> = sides
+                .iter()
+                .cloned()
+                .flatten()
+                .filter_map(|j| Some((j as f64 - i as f64, at(j)?)))
+                .collect();
+            if own.len() < width || around.len() < sides.iter().map(ExactSizeIterator::len).sum() {
+                continue;
+            }
+            let least = own.iter().copied().fold(f64::INFINITY, f64::min);
+            let over = least - around.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+            // How far they run apart, as they are and off a straight line through them.
+            let range = |v: &mut dyn Iterator<Item = f64>| {
+                let (low, high) = v.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+                    (a.min(v), b.max(v))
+                });
+                high - low
+            };
+            let count = around.len() as f64;
+            let mean = |f: fn(&(f64, f64)) -> f64| around.iter().map(f).sum::<f64>() / count;
+            let (mx, my) = (mean(|p| p.0), mean(|p| p.1));
+            let slope = around.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum::<f64>()
+                / around.iter().map(|p| (p.0 - mx).powi(2)).sum::<f64>();
+            let off = range(&mut around.iter().map(|p| p.1 - slope * p.0));
+            if over > threshold
+                && off <= (over / 4.0).min(0.15)
+                && range(&mut around.iter().map(|p| p.1)) <= over / 2.0
+            {
+                out.extend((i..i + width).filter(|j| odd.contains(j)));
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// One pass of [`outliers`], leaving the frames in `skip` out as neighbours.
 fn odd_frames(values: &[Option<f64>], threshold: f64, skip: &[usize]) -> Vec<usize> {
     let n = values.len();
@@ -203,6 +255,29 @@ mod tests {
             *x = Some(1.0);
         }
         assert!(outliers(&w, 0.4).is_empty());
+    }
+
+    #[test]
+    fn only_a_flash_is_surely_odd() {
+        let some = |v: &[f64]| v.iter().copied().map(Some).collect::<Vec<Option<f64>>>();
+        // A cloud before the sun, few photos far apart; dusk by the same camera: odd, but not surely.
+        let cloud = some(&[
+            -4.18, -3.98, -4.03, -4.04, -4.17, -4.53, -4.56, -4.12, -3.99, -3.85, -3.80,
+        ]);
+        let dawn = some(&[
+            -15.17, -14.46, -14.45, -14.39, -13.09, -11.58, -11.13, -10.67, -9.66, -8.9, -8.28,
+        ]);
+        for v in [&cloud, &dawn] {
+            assert!(!outliers(v, 0.4).is_empty());
+            assert!(surely_odd(v, 0.4).is_empty());
+        }
+        // A flash and headlights over two frames in a sunset.
+        let mut v: Vec<Option<f64>> = (0..40).map(|i| Some(-0.05 * f64::from(i))).collect();
+        for (i, more) in [(10, 1.2), (20, 1.1), (21, 1.2), (30, -1.0)] {
+            v[i] = v[i].map(|x| x + more);
+        }
+        assert_eq!(outliers(&v, 0.4), vec![10, 20, 21, 30]);
+        assert_eq!(surely_odd(&v, 0.4), vec![10, 20, 21]);
     }
 
     #[test]

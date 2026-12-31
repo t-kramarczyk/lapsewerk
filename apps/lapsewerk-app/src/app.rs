@@ -8,6 +8,7 @@ use std::time::Instant;
 use lapsewerk_core::sequence::Timing;
 use lapsewerk_develop::project::Project as ProjectFile;
 use lapsewerk_develop::{DevelopPlan, DevelopSettings, Sequence};
+use lapsewerk_studio::outputs::{Extra, Kind as OutputKind};
 use lapsewerk_studio::{Analysis, Corrected, MeasureSettings, OpenSettings, RenderArgs};
 use lapsewerk_video::frames::FrameFormat;
 use lapsewerk_video::{Codec, Transfer, VideoSettings};
@@ -17,6 +18,7 @@ use crate::preview::{self, Kind, Previews};
 use crate::recent::Recent;
 use crate::text::Lang;
 use crate::work::{Outcome, Task, lock};
+use lapsewerk_studio::auto::night_sharpen;
 
 /// The steps, 1 to 6.
 pub const STEPS: usize = 6;
@@ -24,11 +26,11 @@ pub const STEPS: usize = 6;
 /// The share of a day to night's change of light the app keeps unless told otherwise: the author's
 /// film from their earlier time-lapse workflow of a city day to night (8.9 stops) kept about 12 % (1.1 stops); 30 % made
 /// the night far darker than his.
-pub const KEEP_LIGHT_DEFAULT: f32 = 0.10;
+pub const KEEP_LIGHT_DEFAULT: f32 = lapsewerk_studio::auto::KEEP_LIGHT as f32;
 /// Output sharpening the app gives a video ([`lapsewerk_core::sharpen`]): a touch over the earlier
 /// workflow's films (a city series, 540 × 960: detail 265 unsharpened since LightCraft scales with an
 /// area box, against 255 there; 0.5 gave 379), held to each pixel's neighbours so stars get no rings.
-pub const SHARPEN_DEFAULT: f64 = 0.3;
+pub const SHARPEN_DEFAULT: f64 = lapsewerk_studio::auto::SHARPEN;
 
 /// Options of step 4.
 #[derive(Clone, Debug, PartialEq)]
@@ -69,6 +71,8 @@ pub struct Finish {
     /// In-between frames along the motion (0: none).
     pub tween: usize,
     pub denoise: bool,
+    /// With it: the night sky averaged along the stars.
+    pub denoise_stars: bool,
     pub light_pollution: bool,
     pub reduce_stars: Option<f32>,
     /// Star trails fading over this many frames (0: endless).
@@ -159,6 +163,7 @@ impl Default for Finish {
             smooth_motion: false,
             tween: 0,
             denoise: false,
+            denoise_stars: false,
             light_pollution: false,
             reduce_stars: None,
             trails: None,
@@ -345,6 +350,71 @@ pub const PRESETS: [((usize, usize), Codec); 4] = [
     ((1920, 1080), Codec::Hevc),
     ((2160, 3840), Codec::Hevc),
 ];
+
+/// The shapes a further format can have (step 6): what its file's name ends in, its sizes (Full HD and 4K).
+pub const SHAPES: [(&str, [(usize, usize); 2]); 4] = [
+    ("16x9", [(1920, 1080), (3840, 2160)]),
+    ("9x16", [(1080, 1920), (2160, 3840)]),
+    ("1x1", [(1080, 1080), (2160, 2160)]),
+    ("4x5", [(1080, 1350), (2160, 2700)]),
+];
+
+/// What a further format can be.
+pub const ALSO_KINDS: [OutputKind; 6] = [
+    OutputKind::Movie(Codec::Hevc),
+    OutputKind::Movie(Codec::ProRes422Hq),
+    OutputKind::Movie(Codec::ProRes422),
+    OutputKind::Frames(FrameFormat::Tiff),
+    OutputKind::Frames(FrameFormat::Dpx),
+    OutputKind::Frames(FrameFormat::Exr),
+];
+
+/// As many further formats as fit one export (each holds frames in memory).
+pub const ALSO_MOST: usize = 4;
+
+/// A further format made in the same go as the video (step 6): its shape, size, file and crop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AlsoFormat {
+    /// Index into [`SHAPES`].
+    pub shape: usize,
+    pub large: bool,
+    pub kind: OutputKind,
+    /// Where it sits in the photo, 0..1 from the left and the top.
+    pub x: f32,
+    pub y: f32,
+}
+
+impl AlsoFormat {
+    #[must_use]
+    pub fn size(&self) -> (usize, usize) {
+        let (_, [full_hd, four_k]) = SHAPES.get(self.shape).copied().unwrap_or(SHAPES[0]);
+        if self.large { four_k } else { full_hd }
+    }
+
+    fn to_json(self) -> Value {
+        json!({ "shape": SHAPES.get(self.shape).map_or("16x9", |s| s.0), "large": self.large, "kind": self.kind.word(), "x": self.x, "y": self.y })
+    }
+
+    fn from_json(v: &Value) -> Option<Self> {
+        let place = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_f64)
+                .map_or(0.5, |n| n.clamp(0.0, 1.0) as f32)
+        };
+        let name = v.get("shape")?.as_str()?;
+        Some(Self {
+            shape: SHAPES.iter().position(|s| s.0 == name)?,
+            large: v.get("large").and_then(Value::as_bool).unwrap_or(false),
+            kind: v
+                .get("kind")
+                .and_then(Value::as_str)
+                .and_then(OutputKind::parse)
+                .filter(|k| ALSO_KINDS.contains(k))?,
+            x: place("x"),
+            y: place("y"),
+        })
+    }
+}
 
 /// The folder beside the photos that exports go into unless another place is chosen.
 pub const EXPORT_DIR: &str = "Lapsewerk-Export";
@@ -586,6 +656,8 @@ pub struct ProjectState {
     pub analysis: Option<Arc<Analysis>>,
     /// What the analysis found that could spoil the movie.
     pub quality: Option<lapsewerk_studio::Quality>,
+    /// What went wrong with the camera (fogged up, out of focus, knocked, blurred): only said.
+    pub flaws: Vec<lapsewerk_core::check::Flaw>,
     /// The keyframes changed since the analysis: measure again before correcting.
     pub stale: bool,
     /// What `analysis` was measured with.
@@ -602,6 +674,8 @@ pub struct ProjectState {
     pub cursor: usize,
     pub edit: Option<Edit>,
     pub copy: Option<CopyDialog>,
+    /// The possible shooting stars found, until the photos change.
+    pub meteors: Option<crate::meteors_ui::MeteorList>,
     /// A click on the picture picks the white balance.
     pub picking_wb: bool,
     /// A keyframe opened in LightCraft: its frame, its sidecar, when that changed last, and when it
@@ -634,6 +708,8 @@ pub struct ProjectState {
     pub hdr: bool,
     /// HDR as HLG (broadcast, looks right on SDR screens too) instead of PQ (HDR10).
     pub hlg: bool,
+    /// Further formats made in the same go.
+    pub also: Vec<AlsoFormat>,
     /// Export a folder of frames instead of a movie.
     pub sequence: bool,
     /// The frames' files (TIFF, DPX, EXR).
@@ -712,6 +788,11 @@ pub struct ProjectState {
     pub replace_ok: bool,
     /// The next export goes on with the frames there (a stopped frame sequence).
     pub resume_next: bool,
+}
+
+/// HEVC at half again the default rate for its size.
+fn high_rate(w: usize, h: usize, fps: f64) -> u64 {
+    (1.5 * lapsewerk_video::hevc_bits_per_pixel(w, h) * (w * h) as f64 * fps).round() as u64
 }
 
 /// A fingerprint of corrections' offsets (to a millionth of a stop: the same corrections worked
@@ -907,9 +988,11 @@ impl ProjectState {
             return None;
         }
         self.exported.clone().or_else(|| {
-            self.render_there()
+            (self
+                .render_there()
                 .is_some_and(|r| r.complete && r.same == Some(true))
-                .then(|| self.target())
+                && self.also_outputs().iter().all(|e| e.out.exists()))
+            .then(|| self.target())
         })
     }
 
@@ -1046,10 +1129,75 @@ impl ProjectState {
         fps_num: u32,
         fps_den: u32,
     ) -> Option<u64> {
-        (self.hq && !self.sequence && codec == lapsewerk_video::Codec::Hevc).then(|| {
-            let fps = f64::from(fps_num) / f64::from(fps_den.max(1));
-            (1.5 * lapsewerk_video::hevc_bits_per_pixel(w, h) * (w * h) as f64 * fps).round() as u64
-        })
+        (self.hq && !self.sequence && codec == lapsewerk_video::Codec::Hevc)
+            .then(|| high_rate(w, h, f64::from(fps_num) / f64::from(fps_den.max(1))))
+    }
+
+    /// The further formats as the render takes them, each with its file or folder beside the video's.
+    #[must_use]
+    pub fn also_outputs(&self) -> Vec<Extra> {
+        let first = self.target();
+        let dir = first.parent().map(Path::to_path_buf).unwrap_or_default();
+        let stem = self
+            .out
+            .file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+        let (_, _, (num, den), _) = self.format();
+        let mut out: Vec<Extra> = Vec::new();
+        for f in &self.also {
+            let (w, h) = f.size();
+            let tag = SHAPES.get(f.shape).map_or("", |s| s.0);
+            let named = |k: usize| {
+                let name = if k == 0 {
+                    format!("{stem}-{tag}")
+                } else {
+                    format!("{stem}-{tag}-{}", k + 1)
+                };
+                dir.join(match f.kind {
+                    OutputKind::Movie(_) => format!("{name}.mov"),
+                    OutputKind::Frames(_) => name,
+                })
+            };
+            let path = (0..=ALSO_MOST)
+                .map(named)
+                .find(|p| *p != first && !out.iter().any(|o| o.out == *p))
+                .unwrap_or_else(|| named(0));
+            out.push(Extra {
+                out: path,
+                size: Some((w, h)),
+                position: Some((as_written(f64::from(f.x)), as_written(f64::from(f.y)))),
+                kind: Some(f.kind),
+                bitrate: (self.hq && f.kind == OutputKind::Movie(Codec::Hevc))
+                    .then(|| high_rate(w, h, f64::from(num) / f64::from(den.max(1)))),
+                curve: None,
+                // Only what the user said yes to replacing ([`App::start_export`]).
+                replace: false,
+            });
+        }
+        out
+    }
+
+    /// Whether something is where the export goes (any of its formats).
+    #[must_use]
+    pub fn target_exists(&self) -> bool {
+        self.target().exists() || self.also_outputs().iter().any(|e| e.out.exists())
+    }
+
+    /// A further format as one would most likely want it next: upright beside a wide video, wide beside an
+    /// upright one, then a square.
+    #[must_use]
+    pub fn next_also(&self) -> AlsoFormat {
+        let ((w, h), ..) = self.format();
+        let taken = |s: usize| self.also.iter().any(|a| a.shape == s);
+        let first = if h > w { 0 } else { 1 };
+        let shape = [first, 2, 3].into_iter().find(|s| !taken(*s)).unwrap_or(first);
+        AlsoFormat {
+            shape,
+            large: false,
+            kind: OutputKind::Movie(Codec::Hevc),
+            x: self.camera.x,
+            y: self.camera.y,
+        }
     }
 
     /// The render arguments for `finish` and the export choices; `preview` leaves out what only
@@ -1113,9 +1261,10 @@ impl ProjectState {
             dust: f.dust && !preview,
             blend: if f.smooth_motion { 3 } else { 1 },
             denoise: f.denoise.then_some(lapsewerk_core::temporal::DenoiseParams {
-                radius: 2,
+                radius: if f.denoise_stars { 3 } else { 2 },
                 tolerance: 1.0,
             }),
+            denoise_stars: f.denoise && f.denoise_stars,
             verify: false,
             astro: lapsewerk_studio::stage::AstroParams {
                 light_pollution: f
@@ -1527,7 +1676,10 @@ impl ProjectState {
             put("--tween", Some(f.tween.to_string()));
         }
         if f.denoise {
-            put("--denoise", Some("2".into()));
+            put("--denoise", Some(if f.denoise_stars { "3" } else { "2" }.into()));
+            if f.denoise_stars {
+                put("--denoise-stars", None);
+            }
         }
         let night = f.light_pollution || f.trails.is_some();
         if night {
@@ -1579,6 +1731,9 @@ impl ProjectState {
             put("--move-from", Some(view(m.from)));
             put("--move-to", Some(view(m.to)));
         }
+        for e in self.also_outputs() {
+            put("--also", Some(e.text()));
+        }
         a
     }
 
@@ -1612,7 +1767,15 @@ impl ProjectState {
     pub fn space_needed(&self) -> u64 {
         // Frames there are kept (resuming) or written over (replacing): their room is reused
         // either way.
-        self.space_needed_resuming(self.sequence)
+        // The further formats with it, in full (what lies there of them is a bonus).
+        let first = self.render_args(false);
+        let frames = (self.frames() * (self.finish.tween + 1)) as u64;
+        let also = self.also_outputs().iter().fold(0u64, |sum, e| {
+            let r = e.args(&first);
+            let format = r.sequence.then_some(r.frame_format);
+            sum.saturating_add(lapsewerk_video::space::estimate_bytes(&r.video, format, frames))
+        });
+        self.space_needed_resuming(self.sequence).saturating_add(also)
     }
 
     /// [`Self::space_needed`], less the frames a stopped render left when it is `resuming`.
@@ -1908,7 +2071,7 @@ impl ProjectState {
             "finish": {
                 "deflicker": f.deflicker, "smoothing": f.smoothing, "thorough": f.thorough, "keepLight": f.keep_light, "holdBlacks": f.hold_blacks, "autoBright": f.auto_bright, "lensVignette": f.lens_vignette, "wbSmooth": f.wb_smooth, "cameraProfile": f.camera_profile, "brightness": f.brightness,
                 "stabilize": f.stabilize, "holdDisc": f.hold_disc, "subpixel": f.subpixel, "sharpen": f.sharpen, "sharpenAmount": (f.sharpen_amount * 100.0).round() / 100.0, "sharpenFade": f.sharpen_fade, "dust": f.dust, "smoothMotion": f.smooth_motion, "tween": f.tween,
-                "denoise": f.denoise, "lightPollution": f.light_pollution, "reduceStars": f.reduce_stars,
+                "denoise": f.denoise, "denoiseStars": f.denoise_stars, "lightPollution": f.light_pollution, "reduceStars": f.reduce_stars,
                 "trails": f.trails, "sky": f.sky, "reference": f.reference, "referenceLow": f.reference_low, "regional": f.regional,
                 "edge": f.edge, "replaceOutliers": f.replace_outliers, "replaceMarked": f.replace_marked,
                 "fillGaps": f.fill_gaps,
@@ -1922,6 +2085,7 @@ impl ProjectState {
             "render": self.cli_args(),
             "export": { "preset": self.preset, "fps": self.fps, "hdr": self.hdr, "hlg": self.hlg, "sequence": self.sequence, "frames": self.frame_format.ext(), "ntsc": self.ntsc,
                 "size": self.size.map(|(w, h)| [w, h]), "codec": self.codec.map(codec_name),
+                "also": self.also.iter().map(|a| a.to_json()).collect::<Vec<_>>(),
                 "rec709": self.rec709, "hq": self.hq, "timecode": self.timecode, "frameName": self.frame_name, "out": self.out_for_file(), "folderName": self.name, "folderPath": self.folder,
                 "exported": self.exported.as_ref().map(|p| p.to_string_lossy().into_owned()),
                 "colourClipOf": self.colour_clip_of, "notes": self.export_notes,
@@ -2075,6 +2239,7 @@ impl ProjectState {
                 .and_then(Value::as_u64)
                 .map_or(0, |n| (n as usize).min(3));
             d.denoise = flag(f, "denoise").unwrap_or(false);
+            d.denoise_stars = flag(f, "denoiseStars").unwrap_or(false);
             d.light_pollution = flag(f, "lightPollution").unwrap_or(false);
             d.reduce_stars = num(f, "reduceStars").map(|x| x.clamp(0.0, 1.0) as f32);
             d.trails = f
@@ -2190,6 +2355,16 @@ impl ProjectState {
                 .get("codec")
                 .and_then(Value::as_str)
                 .and_then(|n| CODECS.into_iter().find(|c| codec_name(*c) == n));
+            self.also = e
+                .get("also")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(AlsoFormat::from_json)
+                        .take(ALSO_MOST)
+                        .collect()
+                })
+                .unwrap_or_default();
             self.rec709 = flag(e, "rec709");
             self.hq = flag(e, "hq").unwrap_or(false);
             self.timecode = e
@@ -2272,18 +2447,13 @@ pub enum TaskKind {
     Calibrate,
     /// A delivery checked against its checksums.
     Verify,
+    /// Shooting stars looked for, or put into one picture.
+    Meteors,
     /// The corrections worked out once more and the finished look measured ("Measure result").
     MeasureResult,
 }
 
 /// A message at the bottom: text, is it an error, since when.
-/// The sharpening by night when it fades along the light: a third of the day's, rounded to
-/// hundredths as saved (Tim, 28.11.: 0.1 for 0.3; 0 left a dawn shown bright too soft).
-#[must_use]
-pub fn night_sharpen(amount: f64) -> f64 {
-    (amount * 100.0 / 3.0).round() / 100.0
-}
-
 pub struct Message {
     pub text: String,
     pub error: bool,
@@ -2314,6 +2484,8 @@ pub struct App {
     pub thumbs: crate::start::Thumbs,
     /// Headless run (screenshots): work on to this step without anyone clicking.
     pub autopilot: Option<usize>,
+    /// The one-click video being made, or made and not yet left ([`crate::auto_ui`]).
+    pub auto: Option<crate::auto_ui::Auto>,
     autopilot_edited: bool,
     /// Headless run: make the video at step 6.
     pub autopilot_export: bool,
@@ -2325,6 +2497,8 @@ pub struct App {
     pub autopilot_queue: bool,
     /// Put the export in the film of several series twice at step 6 (screenshots).
     pub autopilot_film: bool,
+    /// Headless runs: look for shooting stars at step 4.
+    pub autopilot_meteors: bool,
     /// Make a test video once at step 5.
     pub autopilot_proof: bool,
     /// Open the copy dialog once at step 3.
@@ -2383,12 +2557,14 @@ impl App {
             message: None,
             thumbs: crate::start::Thumbs::default(),
             autopilot: None,
+            auto: None,
             autopilot_edited: false,
             autopilot_export: false,
             autopilot_verify: false,
             autopilot_measure: false,
             autopilot_queue: false,
             autopilot_film: false,
+            autopilot_meteors: false,
             autopilot_proof: false,
             autopilot_copy: false,
             autopilot_brush: false,
@@ -2694,6 +2870,7 @@ impl App {
             space_anyway: false,
             analysis: None,
             quality: None,
+            flaws: Vec::new(),
             stale: false,
             analysed_with: None,
             corrected: None,
@@ -2711,6 +2888,7 @@ impl App {
             cursor: 0,
             edit: None,
             copy: None,
+            meteors: None,
             picking_wb: false,
             external: None,
             watched: std::collections::HashMap::new(),
@@ -2727,6 +2905,7 @@ impl App {
             ntsc: false,
             size: None,
             codec: None,
+            also: Vec::new(),
             rec709: None,
             hq: false,
             fps: 25,
@@ -3167,6 +3346,7 @@ impl App {
         self.task = None;
         self.previews.set_source(None);
         self.project = None;
+        self.auto = None;
     }
 
     /// Goes to step `step` (if reached), saving the settings.
@@ -3237,7 +3417,10 @@ impl App {
         let task = Task::spawn(&self.ctx, move |rep| {
             let mut seq = lock(&seq);
             match lapsewerk_studio::cache::analyse_cached(&mut seq, &plan, &opts, rep, &folder) {
-                Ok(a) => Outcome::Analysed(Box::new(a)),
+                Ok(a) => match lapsewerk_studio::check::check_cached(&seq, &folder, 0, rep) {
+                    Ok(flaws) => Outcome::Analysed(Box::new(a), flaws),
+                    Err(e) => Outcome::Failed(e),
+                },
                 Err(e) => Outcome::Failed(e),
             }
         });
@@ -3325,7 +3508,13 @@ impl App {
             return;
         }
         let mut args = p.render_args(false);
-        if !proof && self.queue.has_target(&args.out) {
+        // The further formats, not with the small test video.
+        let mut also = if proof { Vec::new() } else { p.also_outputs() };
+        for e in &mut also {
+            e.replace = replace_ok;
+        }
+        if !proof && (self.queue.has_target(&args.out) || also.iter().any(|e| self.queue.has_target(&e.out)))
+        {
             let t = self.lang.t();
             self.say(t.target_queued.to_owned(), true);
             return;
@@ -3335,6 +3524,8 @@ impl App {
         if !proof && std::mem::take(&mut p.resume_next) {
             args.resume = true;
             args.overwrite = false;
+            // A movie finished beside the frames is not made again for a few of them.
+            also.retain(|e| !(e.is_movie() && e.out.exists()));
         }
         if proof {
             // A movie, or (frame sequences) a folder of frames to look through.
@@ -3351,9 +3542,16 @@ impl App {
             args.dust = false;
             args.overwrite = true;
         }
+        let all: Vec<RenderArgs> = std::iter::once(args.clone())
+            .chain(also.iter().map(|e| e.args(&args)))
+            .collect();
         // Never among the photos (their folder, one of their names).
         let photos: Vec<PathBuf> = lock(&seq).frames().iter().map(|f| f.path.clone()).collect();
-        if let Err(e) = lapsewerk_studio::check_target(&photos, &args.out, args.sequence) {
+        if let Err(e) = all
+            .iter()
+            .try_for_each(|r| lapsewerk_studio::check_target(&photos, &r.out, r.sequence))
+            .and_then(|()| lapsewerk_studio::outputs::check_apart(&all.iter().collect::<Vec<_>>()))
+        {
             self.say(crate::text::reason(self.lang, &e), true);
             return;
         }
@@ -3394,29 +3592,27 @@ impl App {
                 return;
             }
         }
-        let checked = if args.sequence {
+        let checked = all.iter().enumerate().try_for_each(|(k, args)| {
+            if !args.sequence {
+                return lapsewerk_video::preflight(&args.out, args.video, true);
+            }
             lapsewerk_video::frames::preflight_named(
                 &args.out,
                 args.frame_format,
                 args.overwrite,
                 args.resume,
                 matches!(args.video.transfer, Transfer::Pq { .. }),
-                p.frame_name_given(),
-            )
-            .and_then(|()| {
-                if args.resume {
-                    lapsewerk_video::frames::resume_preflight(
-                        &args.out,
-                        args.frame_format,
-                        &lapsewerk_studio::export::early_settings_words(&args),
-                    )
-                } else {
-                    Ok(())
-                }
-            })
-        } else {
-            lapsewerk_video::preflight(&args.out, args.video, true)
-        };
+                p.frame_name_given().filter(|_| k == 0),
+            )?;
+            if args.resume {
+                lapsewerk_video::frames::resume_preflight(
+                    &args.out,
+                    args.frame_format,
+                    &lapsewerk_studio::export::early_settings_words(args),
+                )?;
+            }
+            Ok(())
+        });
         if let Err(e) = checked {
             let text = match e {
                 // On a Mac a missing helper is a damaged installation, elsewhere there is none.
@@ -3442,29 +3638,34 @@ impl App {
         }
         let folder = p.folder.clone();
         self.save_project_settings();
-        let held_out = (args.sequence && !proof).then(|| args.out.clone());
+        let held_out: Vec<PathBuf> = all
+            .iter()
+            .filter(|r| r.sequence && !proof)
+            .map(|r| r.out.clone())
+            .collect();
         let texts = self.lang.t();
         let task = Task::spawn(&self.ctx, move |rep| {
             // The folder held from the start (measuring comes first): another render there is
             // refused at once, and sees this one.
-            let _held = match held_out.as_deref().map(lapsewerk_video::frames::reserve) {
+            let mut held = Vec::new();
+            for out in &held_out {
                 // Held by another render: said in the app's words (who, since, last active).
-                Some(Err(e)) => {
-                    let holder = held_out
-                        .as_deref()
-                        .and_then(lapsewerk_video::frames::lock_holder_at);
-                    return Outcome::Failed(match holder {
-                        Some(h) => texts
-                            .target_busy
-                            .replace("{who}", &crate::pages::holder_text(texts, Some(&h)))
-                            .replace(" ({n} Bilder bisher)", "")
-                            .replace(" ({n} frames so far)", ""),
-                        None => e.to_string(),
-                    });
-                }
-                Some(Ok(r)) => Some(r),
-                None => None,
-            };
+                let e = match lapsewerk_video::frames::reserve(out) {
+                    Ok(r) => {
+                        held.push(r);
+                        continue;
+                    }
+                    Err(e) => e,
+                };
+                return Outcome::Failed(match lapsewerk_video::frames::lock_holder_at(out) {
+                    Some(h) => texts
+                        .target_busy
+                        .replace("{who}", &crate::pages::holder_text(texts, Some(&h)))
+                        .replace(" ({n} Bilder bisher)", "")
+                        .replace(" ({n} frames so far)", ""),
+                    None => e.to_string(),
+                });
+            }
             let mut seq = lock(&seq);
             // Another frame rate chosen while the sequence was busy: the plan made for it here
             // (the white balance smoothed over about two seconds of this video), measured anew.
@@ -3496,8 +3697,13 @@ impl App {
                     lapsewerk_studio::cache::correct_cached(&mut seq, &plan, &a, &opts, &args, rep, &folder)
                 }
             };
-            match corrected.and_then(|c| lapsewerk_studio::render(&mut seq, &plan, &a, &c, rep)) {
-                Ok(path) => Outcome::Exported(path),
+            match corrected
+                .and_then(|c| lapsewerk_studio::render_many(&mut seq, &plan, &a, &opts, &c, &also, rep))
+            {
+                Ok(paths) => paths
+                    .into_iter()
+                    .next()
+                    .map_or_else(|| Outcome::Failed(String::new()), Outcome::Exported),
                 Err(e) => Outcome::Failed(e),
             }
         });
@@ -4217,30 +4423,42 @@ impl App {
         // Settings chosen for the user (day to night recommended): in the project file at once,
         // so a render from the command line or the queue has them too.
         let mut said_after: Option<String> = None;
-        // Another file took the video's name while it was made: that one was kept, the video is beside it.
+        // Another file took the video's name while it was made: that one was kept, the video is beside it
+        // (with further formats a note, alone the outcome).
+        let mut beside: Vec<(PathBuf, PathBuf)> = Vec::new();
+        if kind == TaskKind::Export {
+            beside.extend(notes.iter().filter_map(|n| lapsewerk_video::kept_beside(n)));
+        }
         let outcome = match outcome {
             Outcome::Failed(e) if kind == TaskKind::Export => match lapsewerk_video::kept_beside(&e) {
-                Some(path) => {
-                    let name = |p: &Path| {
-                        p.file_name()
-                            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
-                    };
-                    said_after = Some(
-                        t.export_beside
-                            .replace("{there}", &name(&p.out))
-                            .replace("{name}", &name(&path)),
-                    );
-                    p.out.clone_from(&path);
-                    Outcome::Exported(path)
+                Some(kept) => {
+                    beside.push(kept.clone());
+                    Outcome::Exported(kept.1)
                 }
                 None => Outcome::Failed(e),
             },
             o => o,
         };
+        if !beside.is_empty() {
+            let name = |p: &Path| {
+                p.file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+            };
+            let said: Vec<String> = beside
+                .iter()
+                .map(|(there, new)| {
+                    t.export_beside
+                        .replace("{there}", &name(there))
+                        .replace("{name}", &name(new))
+                })
+                .collect();
+            said_after = Some(said.join(" "));
+        }
         let mut save = false;
         match outcome {
             Outcome::Opened(o) => {
                 let o = *o;
+                p.meteors = None;
                 // Foreign photos left out (or kept): the photos are those opened.
                 p.foreign = o.foreign;
                 p.mixed = o.mixed;
@@ -4379,36 +4597,26 @@ impl App {
                 }
                 self.on_enter();
             }
-            Outcome::Analysed(a) => {
-                // A day-to-night sequence: keep some of the change of light (recommended), unless the
-                // options were changed already.
-                let untouched = p.finish == Finish::default();
-                if p.day_night_recommended(&a) && untouched {
-                    p.finish.keep_light = Some(KEEP_LIGHT_DEFAULT);
-                    save = true;
-                }
-                // A night throughout (a starry sky): no output sharpening unless asked for (stars and
-                // lights kept without faint dark seams); day into night: lightly (below).
-                // A night throughout only if the light does not go from day into night (a holy
-                // grail mostly at night is still day into night: its day keeps the sharpening).
-                let night_through = !a.day_to_night()
-                    && p.seq
-                        .as_ref()
-                        .is_some_and(|s| lapsewerk_studio::night_series(&lock(s)));
-                p.night = a.day_to_night() || night_through;
-                p.night_through = night_through;
-                p.night_sky = night_through
-                    && p.seq
-                        .as_ref()
-                        .is_some_and(|s| lapsewerk_studio::night_sky_series(&lock(s)));
-                if untouched && night_through {
-                    p.finish.sharpen = false;
-                    save = true;
-                } else if untouched && a.day_to_night() {
-                    // Day into night: as by day while it is day, weakening to a third along the light into the
-                    // night (the day keeps its crispness, the night lights get no seam).
-                    p.finish.sharpen_fade = true;
-                    save = true;
+            Outcome::Analysed(a, flaws) => {
+                p.flaws = flaws;
+                // What fits the series (as `lapsewerk auto` chooses it), unless the options were changed
+                // already: a day to night keeps some of its change of light and is sharpened less by night,
+                // a night throughout is not sharpened.
+                let chosen = p
+                    .seq
+                    .as_ref()
+                    .map(|s| lapsewerk_studio::auto::choose(&lock(s), &a, p.edited_keyframes()));
+                if let Some(c) = chosen {
+                    use lapsewerk_studio::auto::Light;
+                    p.night = c.light != Light::Day;
+                    p.night_through = c.light == Light::Night;
+                    p.night_sky = c.dark_sky;
+                    if p.finish == Finish::default() && c.light != Light::Day {
+                        p.finish.keep_light = c.keep_light.map(|k| k as f32);
+                        p.finish.sharpen = c.sharpen > 0.0;
+                        p.finish.sharpen_fade = c.sharpen_night.is_some();
+                        save = true;
+                    }
                 }
                 p.take_analysis(Arc::from(a));
                 p.stale = false;
@@ -4547,6 +4755,19 @@ impl App {
             }
             // Taken in above.
             Outcome::Calibrated(_) => {}
+            Outcome::Meteors(f) => {
+                let m = crate::meteors_ui::MeteorList::new(&self.ctx, *f);
+                let said = crate::meteors_ui::words(t, &m);
+                p.meteors = Some(m);
+                self.say(said, false);
+            }
+            Outcome::Composite(d) => {
+                if let Some(m) = &mut p.meteors {
+                    m.placed = Some(d);
+                    m.open = true;
+                }
+                self.say(t.meteor_made, false);
+            }
             Outcome::Exported(path) if kind == TaskKind::Proof => {
                 let frames = path.is_dir();
                 if frames {
@@ -4594,9 +4815,19 @@ impl App {
                 // now too: not left as "stopped" beside the finished delivery.
                 self.queue.finished_elsewhere(&path);
                 p.delivered = (!frames).then(|| p.movie_delivery());
+                // Beside the name it was meant for (taken meanwhile): the name from now on.
+                if !frames && beside.iter().any(|(_, new)| *new == path) {
+                    p.out.clone_from(&path);
+                }
+                if let Some(auto) = &mut self.auto {
+                    auto.renamed |= !beside.is_empty();
+                    auto.done = Some(path.clone());
+                }
                 p.exported = Some(path);
                 p.verified = None;
-                let done = if frames {
+                let done = if !p.also.is_empty() {
+                    t.export_done_all
+                } else if frames {
                     t.export_done_frames
                 } else {
                     t.export_done
@@ -4608,19 +4839,27 @@ impl App {
                 p.export_notes = notes
                     .iter()
                     .filter(|n| crate::text::export_note(self.lang, n).is_some())
-                    .cloned()
-                    .collect();
+                    // (said once where every format's log says it)
+                    .fold(Vec::new(), |mut all: Vec<String>, n| {
+                        if !all.contains(n) {
+                            all.push(n.clone());
+                        }
+                        all
+                    });
                 // Kept with the project: the done card and its note come back after a restart.
                 save = true;
                 self.say(done, false);
             }
             Outcome::Cancelled => {
+                // The one-click video stops here; the steps show how far it came.
+                self.auto = None;
                 if kind == TaskKind::Correct {
                     p.corrected_with = None;
                 }
                 self.say(t.cancelled, false);
             }
             Outcome::Failed(e) => {
+                self.auto = None;
                 if kind == TaskKind::Correct {
                     p.corrected_with = None;
                 }
@@ -4730,7 +4969,10 @@ impl App {
         }
         self.drop_folders(ui.ctx());
         self.drive();
-        if self.project.is_some() {
+        self.drive_auto();
+        if self.project.is_some() && self.auto.is_some() {
+            crate::auto_ui::show(self, ui);
+        } else if self.project.is_some() {
             crate::pages::show(self, ui);
         } else {
             crate::start::show(self, ui);
@@ -4746,7 +4988,12 @@ impl App {
                 .map(|f| f.path().to_path_buf())
                 .collect()
         });
+        // (Not into a video being made by itself: its page has a button to stop it.)
+        if self.auto.as_ref().is_some_and(|a| a.done.is_none()) {
+            return;
+        }
         if let Some(path) = dropped.into_iter().next() {
+            self.auto = None;
             let folder = if path.is_dir() {
                 path
             } else {
@@ -4759,6 +5006,10 @@ impl App {
     /// Has a headless run reached its step (and the step's work started)?
     #[must_use]
     pub fn autopilot_done(&self) -> bool {
+        if let Some(a) = &self.auto {
+            // Made, or waiting for an answer.
+            return a.done.is_some() || self.project.as_ref().is_some_and(ProjectState::series_to_choose);
+        }
         let Some(target) = self.autopilot else { return true };
         self.project
             .as_ref()
@@ -4833,6 +5084,9 @@ impl App {
             self.autopilot_film = false;
             self.add_to_film();
             self.add_to_film();
+        } else if p.step == 4 && self.autopilot_meteors {
+            self.autopilot_meteors = false;
+            self.start_meteors();
         } else if p.step == 5 && p.corrected.is_some() && self.autopilot_measure && self.task.is_none() {
             self.autopilot_measure = false;
             self.start_measure_result();
@@ -5198,7 +5452,7 @@ mod tests {
         let started = Instant::now();
         while lapsewerk_video::stale_partials(target).is_empty() {
             assert!(
-                started.elapsed().as_secs() < 900 && app.task.is_some(),
+                started.elapsed().as_secs() < 900 && (app.task.is_some() || app.auto.is_some()),
                 "{:?}",
                 app.message.as_ref().map(|m| m.text.clone())
             );
@@ -5255,6 +5509,144 @@ mod tests {
         let _ = std::fs::remove_dir_all(&config);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_one_click_video_keeps_files_that_appear_meanwhile() {
+        let config =
+            std::env::temp_dir().join(format!("lapsewerk-app-config-meanwhile-{}", std::process::id()));
+        let dir = frames("meanwhile", 40);
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.lang = Lang::De;
+        app.recent.intro_seen = true;
+        app.autopilot = Some(1);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        let p = app.project.as_mut().unwrap();
+        p.sequence = false;
+        let format = p.next_also();
+        p.also.push(format);
+        let (first, second) = (p.target(), p.also_outputs()[0].out.clone());
+        app.auto_video();
+        meanwhile(&mut app, &ctx, &second);
+        std::fs::write(&first, b"another film").unwrap();
+        settle(&mut app, &ctx);
+        let done = app
+            .auto
+            .as_ref()
+            .and_then(|a| a.done.clone())
+            .unwrap_or_else(|| panic!("{:?}", app.message.as_ref().map(|m| m.text.clone())));
+        for kept in [&first, &second] {
+            assert_eq!(
+                std::fs::read(kept).unwrap(),
+                b"another film",
+                "{}",
+                kept.display()
+            );
+            let stem = kept.file_stem().unwrap().to_string_lossy();
+            let made = kept.with_file_name(format!("{stem} (2).mov"));
+            assert!(
+                std::fs::metadata(&made).unwrap().len() > 1000,
+                "{}",
+                made.display()
+            );
+            let said = &app.message.as_ref().unwrap().text;
+            assert!(
+                said.contains(&*made.file_name().unwrap().to_string_lossy()),
+                "{said}"
+            );
+        }
+        assert_ne!(done, first);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    /// Photos that cannot be opened end the one-click video with the reason, not in waiting for ever.
+    #[test]
+    fn the_one_click_video_ends_when_the_photos_do_not_open() {
+        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-noopen-{}", std::process::id()));
+        let dir = frames("noopen", 0);
+        for i in 0..6 {
+            std::fs::write(
+                dir.join(format!("f{i}.jpg")),
+                include_bytes!("../../../crates/develop/tests/data/frame.jpg"),
+            )
+            .unwrap();
+        }
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.recent.intro_seen = true;
+        app.auto_folder(&dir);
+        settle(&mut app, &ctx);
+        assert!(app.auto.is_none());
+        assert!(app.message.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    /// A flash is replaced in the one-click video, said, and taken back by its button.
+    #[test]
+    fn the_one_click_video_replaces_a_flash_and_takes_it_back() {
+        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-flash-{}", std::process::id()));
+        let dir = frames("flash", 0);
+        let (w, h) = (480usize, 320usize);
+        for i in 0..30 {
+            // A flash in photo 12; a cloud over the sun in 20 and 21.
+            let light = match i {
+                11 => 1.9,
+                19 | 20 => 0.8,
+                _ => 1.0,
+            };
+            let rgb: Vec<u8> = (0..w * h * 3)
+                .map(|k| {
+                    let (x, y) = (k / 3 % w, k / 3 / w);
+                    let v = 50.0
+                        + 50.0 * (x as f32 / w as f32)
+                        + if (x / 16 + y / 16) % 2 == 0 { 20.0 } else { 0.0 };
+                    (v * light).min(255.0) as u8
+                })
+                .collect();
+            let path = dir.join(format!("f{i:03}.jpg"));
+            lapsewerk_video::picture::write_jpeg(&path, w, h, &rgb, None).unwrap();
+            // No two alike to the byte.
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes.extend_from_slice(format!("photo {i}").as_bytes());
+            std::fs::write(&path, bytes).unwrap();
+            // Taken ten seconds apart (else the times of writing part them into series).
+            let taken = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + 10 * i);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(taken)
+                .unwrap();
+        }
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.lang = Lang::De;
+        app.recent.intro_seen = true;
+        app.autopilot = Some(1);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        app.auto_video();
+        settle(&mut app, &ctx);
+        let first = app.auto.as_ref().and_then(|a| a.done.clone()).unwrap();
+        assert_eq!(app.project.as_ref().unwrap().repair().replace, [11]);
+        assert!(
+            crate::auto_ui::summary(&app)
+                .iter()
+                .any(|(_, is)| is.contains("12"))
+        );
+        click(&mut app, &ctx, Lang::De.t().auto_keep_photos);
+        settle(&mut app, &ctx);
+        let second = app.auto.as_ref().and_then(|a| a.done.clone()).unwrap();
+        assert!(app.project.as_ref().unwrap().repair().replace.is_empty());
+        assert_ne!(first, second);
+        assert!(first.exists() && second.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
     #[test]
     fn two_series_are_put_together_to_one_film_by_clicks() {
         let config = std::env::temp_dir().join(format!("lapsewerk-app-config-film-{}", std::process::id()));
@@ -5302,6 +5694,282 @@ mod tests {
             "Film"
         };
         assert!(job.out.ends_with(film), "{}", job.out.display());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn shooting_stars_are_chosen_and_put_together_by_clicks() {
+        use lapsewerk_core::meteor::{Chance, Sorted};
+        use lapsewerk_studio::meteors::{Found, Meteor};
+        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-met-{}", std::process::id()));
+        let dir = frames("met", 12);
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.lang = Lang::De;
+        app.autopilot = Some(4);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        let t = app.lang.t();
+        // Offered for a night; these photos show none, and that is said.
+        app.project.as_mut().unwrap().night = true;
+        click(&mut app, &ctx, t.meteors_search);
+        settle(&mut app, &ctx);
+        let p = app.project.as_mut().unwrap();
+        assert!(p.meteors.as_ref().unwrap().found.list.is_empty());
+        let one = |frame, chance| Meteor {
+            frame,
+            taken: Some(3_600_000),
+            streak: lapsewerk_core::transient::Streak {
+                a: (10.0, 10.0),
+                b: (30.0, 20.0),
+                half: 1.5,
+                peak: 0.2,
+            },
+            chance,
+            crop: lapsewerk_studio::stage::Crop {
+                width: 30,
+                height: 20,
+                rgb: vec![9; 1800],
+            },
+        };
+        let found = Found {
+            list: vec![one(2, 0.9), one(5, 0.4)],
+            size: (64, 48),
+            looked: 12,
+            left_out: Sorted::default(),
+            ..Found::default()
+        };
+        assert_eq!(found.list[1].rating(), Chance::Possible);
+        app.project.as_mut().unwrap().meteors = Some(crate::meteors_ui::MeteorList::new(&ctx, found));
+        let list = |app: &App| app.project.as_ref().unwrap().meteors.as_ref().unwrap().on.clone();
+        assert_eq!(list(&app), [true, false]);
+        // The dialog finds its place.
+        settle(&mut app, &ctx);
+        click(&mut app, &ctx, t.meteors_all);
+        assert_eq!(list(&app), [true, true]);
+        click(&mut app, &ctx, &format!("{} 3  ·  01:00:00", t.frame_word));
+        assert_eq!(list(&app), [false, true]);
+        click(&mut app, &ctx, t.meteor_follow);
+        click(&mut app, &ctx, t.meteor_make);
+        settle(&mut app, &ctx);
+        let m = app.project.as_ref().unwrap().meteors.as_ref().unwrap();
+        let placed = m.placed.as_ref().expect("a picture was made");
+        assert_eq!(placed.shown, 1);
+        assert!(placed.tiff.is_file() && placed.jpeg.is_file());
+        assert!(m.open);
+        click(&mut app, &ctx, t.close);
+        assert!(!app.project.as_ref().unwrap().meteors.as_ref().unwrap().open);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn one_click_makes_the_video_and_never_replaces_an_earlier_one() {
+        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-auto-{}", std::process::id()));
+        let dir = frames("oneclick", 4);
+        let before: Vec<Vec<u8>> = (0..4)
+            .map(|i| std::fs::read(dir.join(format!("f{i:03}.jpg"))).unwrap())
+            .collect();
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.lang = Lang::De;
+        app.recent.intro_seen = true;
+        app.autopilot = Some(1);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        let t = app.lang.t();
+        // An earlier video of the same name lies there.
+        // (Where frames are proposed, as on Linux, the target is a folder.)
+        let out = app.project.as_ref().unwrap().target().with_extension("mov");
+        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+        std::fs::write(&out, b"earlier").unwrap();
+        // The frames of this test need no movie encoder.
+        app.project.as_mut().unwrap().sequence = true;
+        std::fs::create_dir_all(out.with_extension("")).unwrap();
+        click(&mut app, &ctx, t.auto_button);
+        assert!(app.auto.is_some());
+        settle(&mut app, &ctx);
+        let done = app
+            .auto
+            .as_ref()
+            .and_then(|a| a.done.clone())
+            .unwrap_or_else(|| panic!("{:?}", app.message.as_ref().map(|m| m.text.clone())));
+        assert!(done.to_string_lossy().ends_with("-2"), "{}", done.display());
+        assert_eq!(std::fs::read(&out).unwrap(), b"earlier");
+        for (i, b) in before.iter().enumerate() {
+            assert_eq!(&std::fs::read(dir.join(format!("f{i:03}.jpg"))).unwrap(), b);
+        }
+        // Nothing still on trial is switched on.
+        let args = app.project.as_ref().unwrap().cli_args();
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.contains("hold-disc") || a.contains("remove-birds"))
+        );
+        // On with the normal steps, everything as made.
+        click(&mut app, &ctx, t.auto_edit);
+        assert!(app.auto.is_none());
+        let p = app.project.as_ref().unwrap();
+        assert_eq!((p.step, p.reached), (4, 6));
+        app.close_project();
+        // A project worked on is made with its own settings.
+        app.autopilot = Some(1);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        app.project.as_mut().unwrap().finish.sharpen_amount = 0.7;
+        app.save_project_settings();
+        app.auto_folder(&dir);
+        settle(&mut app, &ctx);
+        let done = app.auto.as_ref().and_then(|a| a.done.clone()).unwrap();
+        assert!(done.to_string_lossy().ends_with("-3"), "{}", done.display());
+        assert!((app.project.as_ref().unwrap().finish.sharpen_amount - 0.7).abs() < 1e-9);
+        // Stopped: back in the steps.
+        app.auto_folder(&dir);
+        app.task.as_ref().unwrap().1.cancel();
+        settle(&mut app, &ctx);
+        assert!(app.auto.is_none() || app.auto.as_ref().unwrap().done.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn further_formats_are_added_by_clicks_and_made_in_one_go() {
+        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-also-{}", std::process::id()));
+        let dir = frames("also", 4);
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.lang = Lang::De;
+        app.autopilot = Some(6);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        let t = app.lang.t();
+        // None at first, and the command line without them is as before.
+        assert!(app.project.as_ref().unwrap().also.is_empty());
+        assert!(
+            !app.project
+                .as_ref()
+                .unwrap()
+                .cli_args()
+                .iter()
+                .any(|a| a == "--also")
+        );
+        click(&mut app, &ctx, t.also_add);
+        click(&mut app, &ctx, t.also_add);
+        // Upright beside a wide video, then a square; the second one made a 4:5.
+        {
+            let p = app.project.as_mut().unwrap();
+            assert_eq!(p.also.iter().map(|a| a.shape).collect::<Vec<_>>(), [1, 2]);
+            p.sequence = true;
+            p.also[0].kind = OutputKind::Frames(FrameFormat::Tiff);
+            p.also[0].x = 0.25;
+            p.also[1].kind = OutputKind::Frames(FrameFormat::Dpx);
+            p.preset = 2;
+        }
+        click(&mut app, &ctx, t.also_remove);
+        click(&mut app, &ctx, t.also_add);
+        let p = app.project.as_mut().unwrap();
+        assert_eq!(p.also.iter().map(|a| a.shape).collect::<Vec<_>>(), [2, 1]);
+        p.also[1].kind = OutputKind::Frames(FrameFormat::Tiff);
+        p.also[1].x = 0.25;
+        let outputs = p.also_outputs();
+        let names: Vec<String> = outputs
+            .iter()
+            .map(|e| e.out.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names[0].ends_with("-1x1") && names[1].ends_with("-9x16"),
+            "{names:?}"
+        );
+        // The command line reads each as the app makes it.
+        let args = p.cli_args();
+        let texts: Vec<&String> = args
+            .windows(2)
+            .filter(|w| w[0] == "--also")
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(texts.len(), 2);
+        let first = p.render_args(false);
+        for (e, text) in outputs.iter().zip(texts) {
+            let read = Extra::parse(text).unwrap().args(&first);
+            assert_eq!(format!("{read:?}"), format!("{:?}", e.args(&first)));
+        }
+        click(&mut app, &ctx, t.export_frames);
+        settle(&mut app, &ctx);
+        let p = app.project.as_ref().unwrap();
+        assert!(
+            p.finished_export().is_some(),
+            "{:?}",
+            app.message.as_ref().map(|m| m.text.clone())
+        );
+        for (e, ext) in outputs.iter().zip(["dpx", "tif"]) {
+            let n = std::fs::read_dir(&e.out)
+                .unwrap()
+                .filter(|f| f.as_ref().unwrap().path().extension().is_some_and(|x| x == ext))
+                .count();
+            assert_eq!(n, 4, "{}", e.out.display());
+        }
+        // Kept with the project; there already, so the next export asks first.
+        let also = p.also.clone();
+        assert!(p.target_exists());
+        app.save_project_settings();
+        let mut again = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        again.lang = Lang::De;
+        again.autopilot = Some(6);
+        again.open_folder(&dir);
+        settle(&mut again, &ctx);
+        assert_eq!(again.project.as_ref().unwrap().also, also);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn what_went_wrong_with_the_camera_leads_to_the_photo() {
+        use lapsewerk_core::check::{Flaw, FlawKind};
+        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-flaw-{}", std::process::id()));
+        let dir = frames("flaw", 12);
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.lang = Lang::De;
+        app.autopilot = Some(2);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        // Looked over with the analysis; nothing wrong with these.
+        assert!(app.project.as_ref().unwrap().flaws.is_empty());
+        assert!(dir.join(lapsewerk_studio::check::FILE).is_file());
+        app.project.as_mut().unwrap().flaws = vec![Flaw {
+            kind: FlawKind::Knocked,
+            from: 7,
+            to: 11,
+        }];
+        let before = app.project.as_ref().unwrap().render_args(true);
+        settle(&mut app, &ctx);
+        let word = app.lang.t().frame_word;
+        click(&mut app, &ctx, &format!("{word} 8"));
+        let p = app.project.as_ref().unwrap();
+        assert_eq!(p.cursor, 7);
+        // Only said: the video stays as it was.
+        assert_eq!(format!("{:?}", p.render_args(true)), format!("{before:?}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn the_noise_reduction_follows_the_stars_as_chosen() {
+        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-stars-{}", std::process::id()));
+        let dir = frames("stars", 12);
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.lang = Lang::De;
+        app.autopilot = Some(4);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        let t = app.lang.t();
+        assert!(!app.project.as_ref().unwrap().render_args(false).denoise_stars);
+        app.project.as_mut().unwrap().finish.denoise = true;
+        click(&mut app, &ctx, t.denoise_stars);
+        let args = app.project.as_ref().unwrap().render_args(false);
+        assert!(args.denoise_stars && args.denoise.is_some_and(|d| d.radius == 3));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&config);
     }

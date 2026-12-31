@@ -3,7 +3,8 @@
 //!
 //! 0. repairs ([`Repair`]): odd frames replaced by their neighbours blended, frames put into gaps; then what is in
 //!    the sky for a moment only ([`Transients`]: light trails, birds) filled from the frames around it;
-//! 1. temporal noise reduction ([`Denoise`]): `radius` frames on each side;
+//! 1. temporal noise reduction ([`Denoise`]): `radius` frames on each side, in the sky along the stars when
+//!    asked for ([`Follow`]);
 //! 2. light pollution taken out ([`Gradient`]): fitted per frame, averaged over neighbours;
 //! 3. stars reduced ([`lapsewerk_core::astro::reduce_stars`]), frame by frame;
 //! 4. star trails ([`lapsewerk_core::astro::Trails`]);
@@ -23,7 +24,9 @@ use std::time::{Duration, Instant};
 
 use lapsewerk_core::astro::{self, SkyGradient, StarParams, Trails};
 use lapsewerk_core::deflicker::Rect;
+use lapsewerk_core::meteor;
 use lapsewerk_core::skymask::SkyMatte;
+use lapsewerk_core::starfield::{self, SkyMap, Wide};
 use lapsewerk_core::temporal::{self, DenoiseParams, Image16, NoiseProfile};
 use lapsewerk_core::transient::{
     self, Beside, LightTrails, Look, Motion, Source, Spot, Streak, TransientParams,
@@ -123,6 +126,28 @@ impl Stage {
     /// the frame (a pan), so it is looked for in every frame.
     pub fn set_transients(&mut self, params: TransientParams, sky: Option<SkyMatte>, moving: bool) {
         self.transients = (!params.is_off()).then(|| Transients::new(params, sky, moving));
+    }
+
+    /// Only looks through the frames for trails, taking none out: what comes out of the stage is empty
+    /// ([`TransientsDone::looking`]).
+    pub fn set_looking(&mut self) {
+        if let Some(t) = &mut self.transients {
+            t.done.looking = Some(Looked::default());
+        }
+    }
+
+    /// The noise reduction follows the stars in `sky` (none found: the sky is left as it is). `moving`: the
+    /// sky moves in the frame (a pan), so it is looked for in every frame.
+    pub fn set_follow_stars(&mut self, sky: Option<SkyMatte>, moving: bool) {
+        if let Some(d) = &mut self.denoise {
+            d.follow = Some(Follow::new(sky, moving));
+        }
+    }
+
+    /// How the noise reduction followed the stars, when asked for.
+    #[must_use]
+    pub fn followed(&self) -> Option<&FollowDone> {
+        self.denoise.as_ref()?.follow.as_ref().map(|f| &f.done)
     }
 
     /// What was taken out of the sky, when asked for.
@@ -420,6 +445,63 @@ pub struct TransientsDone {
     /// Frames dark enough to look for trails in, and bright enough to look for birds in.
     pub looked: (usize, usize),
     pub time: Duration,
+    /// When the frames are only looked through ([`Stage::set_looking`]).
+    pub looking: Option<Looked>,
+}
+
+/// What looking through the frames kept, for the shooting stars ([`crate::meteors`]).
+#[derive(Debug, Default, Clone)]
+pub struct Looked {
+    /// The trails seen in one frame only, each with a small picture of its place.
+    pub singles: Vec<(meteor::Single, Crop)>,
+    /// The stars of every frame, brightest first.
+    pub stars: Vec<Vec<astro::Star>>,
+}
+
+/// A small picture, 8-bit sRGB.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Crop {
+    pub width: usize,
+    pub height: usize,
+    pub rgb: Vec<u8>,
+}
+
+/// The place of a trail with some sky around it, brightened so a faint one is seen.
+fn crop_of(img: &Image16, s: &Streak) -> Crop {
+    let margin = 24.0 + 0.25 * s.length();
+    let (cx, cy) = ((s.a.0 + s.b.0) / 2.0, (s.a.1 + s.b.1) / 2.0);
+    let half_h = ((s.a.1 - s.b.1).abs() / 2.0 + margin).max(((s.a.0 - s.b.0).abs() / 2.0 + margin) / 1.5);
+    let half_w = 1.5 * half_h;
+    let (width, height) = (
+        ((2.0 * half_w) as usize).clamp(16, img.width.max(16)),
+        ((2.0 * half_h) as usize).clamp(16, img.height.max(16)),
+    );
+    let left = ((cx - half_w).max(0.0) as usize).min(img.width.saturating_sub(width));
+    let top = ((cy - half_h).max(0.0) as usize).min(img.height.saturating_sub(height));
+    let mut px: Vec<u16> = Vec::with_capacity(width * height * 3);
+    for y in top..(top + height).min(img.height) {
+        px.extend_from_slice(
+            img.data
+                .get((y * img.width + left) * 3..(y * img.width + (left + width).min(img.width)) * 3)
+                .unwrap_or_default(),
+        );
+    }
+    let mut sorted: Vec<u16> = px.iter().copied().step_by(7).collect();
+    sorted.sort_unstable();
+    let at = |q: f64| {
+        let i = (sorted.len().saturating_sub(1) as f64 * q) as usize;
+        f32::from(sorted.get(i).copied().unwrap_or(0))
+    };
+    let (lo, hi) = (0.8 * at(0.05), at(0.998));
+    let gain = 235.0 / (hi - lo).max(9000.0);
+    Crop {
+        width: width.min(img.width),
+        height: height.min(img.height),
+        rgb: px
+            .iter()
+            .map(|v| ((f32::from(*v) - lo) * gain).clamp(0.0, 255.0) as u8)
+            .collect(),
+    }
 }
 
 struct TransientSlot {
@@ -604,6 +686,44 @@ impl Transients {
             .map(|s| (*s, flies(s)))
             .filter(|(s, on)| *on || cur.sky.as_ref().is_some_and(|sky| transient::well_up(s, &sky.1)))
             .collect();
+        if self.done.looking.is_some() {
+            let motions = self.beside(t);
+            let by = motions.iter().find_map(|(i, m)| {
+                Some(Beside {
+                    look: &self.slot(*i)?.look,
+                    motion: m.as_ref(),
+                })
+            });
+            let singles: Vec<(meteor::Single, Crop)> = known
+                .iter()
+                .filter(|(_, on)| !on)
+                .filter_map(|(s, _)| {
+                    let one = meteor::Single {
+                        frame: t,
+                        streak: *s,
+                        profile: meteor::profile(s, &cur.look, by?),
+                        cut: motions.iter().all(|(i, _)| *i > t)
+                            || motions.iter().all(|(i, _)| *i < t)
+                            || cur.sky.as_ref().is_some_and(|sky| meteor::cut_off(s, &sky.0)),
+                    };
+                    Some((one, crop_of(&cur.look.image, s)))
+                })
+                .collect();
+            let flying: Vec<Streak> = known.iter().filter(|(_, on)| *on).map(|(s, _)| *s).collect();
+            let stars = cur.look.found.clone();
+            let size = (cur.look.image.width, cur.look.image.height);
+            if !flying.is_empty() {
+                self.done.trails.push((t, flying));
+            }
+            if let Some(l) = &mut self.done.looking {
+                l.singles.extend(singles);
+                l.stars.resize(t, Vec::new());
+                l.stars.push(stars);
+            }
+            self.window.drop_before((t + 1).saturating_sub(2));
+            // Only looked at: nothing to go on with.
+            return Image16::new(size.0, size.1, vec![0; size.0 * size.1 * 3]).map(|i| (t, i));
+        }
         let all = self.params.trails == LightTrails::All;
         let of = |go: bool| -> Vec<Streak> {
             known
@@ -690,17 +810,112 @@ impl<T> Window<T> {
     }
 }
 
+/// How the noise reduction followed the stars, for the log. Frames count from 0 as they pass here.
+#[derive(Debug, Default, Clone)]
+pub struct FollowDone {
+    /// No sky was found: only what stands still was averaged.
+    pub no_sky: bool,
+    /// Frames whose sky was averaged along the stars, with how many frames in all (their sum) and the stars
+    /// found again (their sum).
+    pub frames: usize,
+    pub neighbours: usize,
+    pub stars: usize,
+    /// Frames whose sky stayed as it is: too few stars.
+    pub left: Vec<usize>,
+    pub time: Duration,
+}
+
+/// The sky of a frame for following its stars.
+struct Night {
+    /// The sky, and the sky drawn in from its edge.
+    sky: Arc<(SkyMatte, SkyMatte)>,
+    wide: Wide,
+    stars: Vec<astro::Star>,
+    /// The way of the stars from the frame before to this one, and back.
+    from_before: Option<Motion>,
+    to_before: Option<Motion>,
+}
+
+/// Following the stars in the noise reduction ([`lapsewerk_core::starfield`]).
+struct Follow {
+    sky: Option<Arc<(SkyMatte, SkyMatte)>>,
+    moving: bool,
+    done: FollowDone,
+}
+
+/// The brightest stars, as places, to find how the sky moved from one frame to the next.
+fn brightest(stars: &[astro::Star]) -> Vec<(f64, f64)> {
+    stars
+        .iter()
+        .take(400)
+        .map(|s| (f64::from(s.x), f64::from(s.y)))
+        .collect()
+}
+
+/// Above this middle brightness of the sky (encoded) no stars are looked for to follow.
+const STARRY_SKY: f32 = 0.60;
+
+impl Follow {
+    fn new(sky: Option<SkyMatte>, moving: bool) -> Self {
+        Self {
+            done: FollowDone {
+                no_sky: sky.is_none() && !moving,
+                ..FollowDone::default()
+            },
+            sky: sky.map(|s| {
+                let inner = transient::inner_sky(&s);
+                Arc::new((s, inner))
+            }),
+            moving,
+        }
+    }
+
+    fn look(&mut self, image: &Image16, before: Option<&Night>) -> Option<Night> {
+        let sky = if self.moving {
+            astro::sky_matte(image).map(|s| {
+                let inner = transient::inner_sky(&s);
+                Arc::new((s, inner))
+            })?
+        } else {
+            self.sky.clone()?
+        };
+        if sky.0.width != image.width || sky.0.height != image.height {
+            return None;
+        }
+        let wide = Wide::new(image, &sky.1);
+        // A bright sky shows no stars; what looks like them there is cloud and noise.
+        if wide.level() > STARRY_SKY {
+            return None;
+        }
+        let mut stars = astro::find_stars(image, &StarParams::default());
+        stars.retain(|s| astro::sky_at(&sky.1, s.x.max(0.0) as usize, s.y.max(0.0) as usize) >= 0.5);
+        let step = |a: &[astro::Star], b: &[astro::Star]| {
+            transient::star_motion(&brightest(a), &brightest(b), image.width, image.height)
+        };
+        Some(Night {
+            wide,
+            from_before: before.and_then(|b| step(&b.stars, &stars)),
+            to_before: before.and_then(|b| step(&stars, &b.stars)),
+            sky,
+            stars,
+        })
+    }
+}
+
 struct DenoiseSlot {
     image: Image16,
     means: Vec<u16>,
     /// Noise measured between this frame and the one before it.
     pair: Option<NoiseProfile>,
+    /// When the stars are followed and there is a sky.
+    night: Option<Night>,
 }
 
 /// Temporal noise reduction over `radius` frames on each side ([`temporal::denoise`]).
 struct Denoise {
     params: DenoiseParams,
     window: Window<DenoiseSlot>,
+    follow: Option<Follow>,
 }
 
 impl Denoise {
@@ -708,10 +923,18 @@ impl Denoise {
         Self {
             params,
             window: Window::new(),
+            follow: None,
         }
     }
 
     fn push(&mut self, index: usize, image: Image16) -> Vec<(usize, Image16)> {
+        let night = self.follow.as_mut().and_then(|f| {
+            let started = Instant::now();
+            let before = self.window.slots.back().filter(|(i, _)| i + 1 == index);
+            let night = f.look(&image, before.and_then(|(_, s)| s.night.as_ref()));
+            f.done.time += started.elapsed();
+            night
+        });
         let means = temporal::box_means(&image);
         let pair = self
             .window
@@ -719,9 +942,15 @@ impl Denoise {
             .back()
             .filter(|(i, _)| i + 1 == index)
             .and_then(|(_, prev)| temporal::estimate_noise(&prev.image, &image));
-        self.window
-            .slots
-            .push_back((index, DenoiseSlot { image, means, pair }));
+        self.window.slots.push_back((
+            index,
+            DenoiseSlot {
+                image,
+                means,
+                pair,
+                night,
+            },
+        ));
         let mut out = Vec::new();
         while self.window.next_out + self.params.radius <= index {
             out.extend(self.emit());
@@ -753,9 +982,112 @@ impl Denoise {
             // One frame alone: nothing to average with.
             None => slots.get(center).map(|s| s.image.clone()),
         };
+        let result = match (&mut self.follow, result) {
+            (Some(f), Some(land)) => {
+                let started = Instant::now();
+                let out = along_the_stars(
+                    &slots,
+                    center,
+                    land,
+                    self.params.tolerance,
+                    t,
+                    f.moving,
+                    &mut f.done,
+                );
+                f.done.time += started.elapsed();
+                Some(out)
+            }
+            (_, result) => result,
+        };
         self.window.drop_before((t + 1).saturating_sub(r));
         result.map(|f| (t, f))
     }
+}
+
+/// `land` (the frame in the middle, averaged standing still) with its sky averaged along the stars instead; its
+/// sky as it was where too few stars are found again.
+fn along_the_stars(
+    slots: &[&DenoiseSlot],
+    center: usize,
+    land: Image16,
+    tolerance: f32,
+    frame: usize,
+    moving: bool,
+    done: &mut FollowDone,
+) -> Image16 {
+    let Some(me) = slots.get(center) else { return land };
+    let Some(night) = &me.night else {
+        if !done.no_sky {
+            done.left.push(frame);
+        }
+        return land;
+    };
+    let (w, h) = (me.image.width, me.image.height);
+    let mut maps: Vec<(usize, SkyMap)> = Vec::new();
+    // Outwards from the frame, each one's way through those between.
+    let mut to = |k: usize, steps: &[Motion]| {
+        if let Some(o) = slots.get(k).and_then(|s| s.night.as_ref())
+            && let Some(m) = starfield::sky_map(&night.stars, &o.stars, w, h, &|x, y| {
+                starfield::along(steps, x, y)
+            })
+        {
+            maps.push((k, m));
+        }
+    };
+    let mut steps = Vec::new();
+    for k in center + 1..slots.len() {
+        let Some(step) = slots.get(k).and_then(|s| s.night.as_ref()?.from_before) else {
+            break;
+        };
+        steps.push(step);
+        to(k, &steps);
+    }
+    steps.clear();
+    for k in (0..center).rev() {
+        let Some(step) = slots.get(k + 1).and_then(|s| s.night.as_ref()?.to_before) else {
+            break;
+        };
+        steps.push(step);
+        to(k, &steps);
+    }
+    let beside: Vec<starfield::Beside<'_>> = maps
+        .iter()
+        .filter_map(|(k, map)| {
+            let s = slots.get(*k)?;
+            let n = s.night.as_ref()?;
+            Some(starfield::Beside {
+                image: &s.image,
+                map: *map,
+                sky: moving.then_some(&n.sky.1),
+                wide: &n.wide,
+            })
+        })
+        .collect();
+    // The sky's brightness as a whole evened out over all of them, star on star or not.
+    let others: Vec<(f32, &Wide)> = slots
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| *k != center)
+        .filter_map(|(k, s)| Some((k as f32 - center as f32, &s.night.as_ref()?.wide)))
+        .collect();
+    let lift = starfield::evened(&night.wide, &others);
+    if beside.is_empty() {
+        done.left.push(frame);
+    } else {
+        done.frames += 1;
+        done.neighbours += beside.len();
+        done.stars += maps.iter().map(|(_, m)| m.stars).sum::<usize>() / maps.len().max(1);
+    }
+    starfield::denoise(
+        &me.image,
+        &land,
+        &night.sky.0,
+        &night.wide,
+        &beside,
+        tolerance,
+        lift,
+    )
+    .unwrap_or(land)
 }
 
 /// Frames whose light pollution fits are averaged with frame t's (Gaussian, σ 3 frames).

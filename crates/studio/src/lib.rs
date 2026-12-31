@@ -6,13 +6,17 @@
 //! command line prints), and whether to stop ([`Reporter::cancelled`]; the step then returns
 //! [`CANCELLED`], and a movie being written is deleted).
 
+pub mod auto;
 pub mod cache;
+pub mod check;
 pub mod disc;
 pub mod dust;
 pub mod export;
 pub mod film;
 pub mod foreign;
 pub mod measure;
+pub mod meteors;
+pub mod outputs;
 pub mod series;
 pub mod stage;
 
@@ -48,6 +52,10 @@ pub enum Step {
     Render,
     /// Reading photos for a camera profile.
     Calibrate,
+    /// Looking for shooting stars, or making the picture of them.
+    Meteors,
+    /// Looking the photos over for what went wrong with the camera.
+    Flaws,
 }
 
 impl Step {
@@ -61,6 +69,8 @@ impl Step {
             Self::Dust => "dust",
             Self::Render => "rendered",
             Self::Calibrate => "read",
+            Self::Meteors => "looked through",
+            Self::Flaws => "looked over",
         }
     }
 }
@@ -205,6 +215,8 @@ pub struct RenderArgs {
     pub blend: usize,
     /// Temporal noise reduction.
     pub denoise: Option<lapsewerk_core::temporal::DenoiseParams>,
+    /// With [`Self::denoise`]: the sky averaged along the stars instead of standing still.
+    pub denoise_stars: bool,
     /// Night sky: light pollution, star reduction, star trails.
     pub astro: stage::AstroParams,
     /// Light trails and birds taken out of the sky.
@@ -1162,6 +1174,7 @@ pub fn range(v: &[f64]) -> f64 {
 }
 
 /// Everything worked out for the movie.
+#[derive(Clone)]
 pub struct Corrected {
     /// Exposure offsets per frame (stops): steps, flicker, check pass, day to night.
     pub offsets: Vec<f64>,
@@ -2462,6 +2475,26 @@ pub fn correct(
         }
         // The flicker as seen only: the log-mean figure beside it read as too much flicker where
         // bright parts burn out, and said nothing more.
+        // What averages neighbouring frames comes after what is measured here: said, not passed over.
+        let after: Vec<&str> = [
+            (r.denoise.is_some(), "noise reduction"),
+            (r.blend > 1, "blending"),
+            (r.tween > 0, "in-between frames"),
+            (
+                r.transients != lapsewerk_core::transient::TransientParams::default()
+                    || r.astro != stage::AstroParams::default(),
+                "the work on the sky",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
+        if !after.is_empty() {
+            rep.note(&format!(
+                "verified:      measured without {}: how that changes the flicker is not in these figures",
+                after.join(", ")
+            ));
+        }
         let mut line = format!("verified:      flicker as seen {:.4} stops", jitter(&v.perceived));
         // The colour flicker of the finished frames (each frame's colour as its pixels' mean a*/b*),
         // beside the white balance smoothing's line. Information only: nothing is changed by it.
@@ -3057,30 +3090,92 @@ pub fn render_into(
     film: Option<&mut film::Film>,
     rep: &dyn Reporter,
 ) -> Result<PathBuf, String> {
+    render_lanes(seq, plan, a, &[c], film, rep)?
+        .pop()
+        .ok_or_else(|| "nothing rendered".to_owned())
+}
+
+/// Renders several outputs in one go, each photo read once for all of them: `first` and those of `extra`
+/// with its corrections ([`outputs::corrected_for`]). Returns their paths.
+///
+/// # Errors
+/// As [`render`]; two outputs in one place.
+pub fn render_many(
+    seq: &mut Sequence,
+    plan: &DevelopPlan,
+    a: &Analysis,
+    opts: &MeasureSettings,
+    first: &Corrected,
+    extra: &[outputs::Extra],
+    rep: &dyn Reporter,
+) -> Result<Vec<PathBuf>, String> {
+    let mut more = Vec::with_capacity(extra.len());
+    for e in extra {
+        let args = e.args(&first.render);
+        more.push(outputs::corrected_for(seq, plan, a, opts, first, &args, rep)?);
+    }
+    // Going on after stopped frames is for those among the outputs; a movie is made anew.
+    let mut first = first.clone();
+    if !first.render.sequence && more.iter().any(|m| m.render.resume) {
+        first.render.resume = false;
+    }
+    let all: Vec<&Corrected> = std::iter::once(&first).chain(&more).collect();
+    outputs::check_apart(&all.iter().map(|c| &c.render).collect::<Vec<_>>())?;
+    render_lanes(seq, plan, a, &all, None, rep)
+}
+
+/// The outputs of `all`, one render ([`export::render_lanes`]).
+fn render_lanes(
+    seq: &mut Sequence,
+    plan: &DevelopPlan,
+    a: &Analysis,
+    all: &[&Corrected],
+    film: Option<&mut film::Film>,
+    rep: &dyn Reporter,
+) -> Result<Vec<PathBuf>, String> {
+    let Some(c) = all.first() else {
+        return Ok(Vec::new());
+    };
     let photos: Vec<PathBuf> = seq.frames().iter().map(|f| f.path.clone()).collect();
-    check_target(&photos, &c.render.out, c.render.sequence)?;
+    for c in all {
+        check_target(&photos, &c.render.out, c.render.sequence)?;
+    }
     // The light along the series: for sharpening that follows it and for the base look's night.
     let light = (c.render.sharpen_night.is_some() || c.render.base_look).then(|| light_shares(&a.scene));
     // Sharpened the same by day and night through a change into night: the app fades it out.
     if c.render.sharpen > 0.0 && c.render.sharpen_night.is_none() && a.day_to_night() {
         rep.note("note:          a series between day and night, sharpened the same throughout: --sharpen-night 0.1 weakens it towards the night, as the app does");
     }
-    let fix = export::Corrections {
-        offsets: &c.offsets,
-        brightening: &c.brightening,
-        dust: c.dust.as_ref().filter(|m| !m.is_empty()),
-        regional: c.regional.as_deref(),
-        motion: a.motion.as_deref(),
-        disc: a.disc.as_ref(),
-        light: light.as_deref(),
-    };
-    let looked = framed_plan(
-        seq,
-        plan,
-        c.render.base_look,
-        (c.render.video.width, c.render.video.height),
-    );
-    export::render(seq, &looked, &fix, c.size, &c.render, film, rep)
+    let plans: Vec<DevelopPlan> = all
+        .iter()
+        .map(|c| {
+            framed_plan(
+                seq,
+                plan,
+                c.render.base_look,
+                (c.render.video.width, c.render.video.height),
+            )
+        })
+        .collect();
+    let lanes: Vec<export::Lane<'_>> = all
+        .iter()
+        .zip(&plans)
+        .map(|(c, plan)| export::Lane {
+            plan,
+            args: &c.render,
+            fix: export::Corrections {
+                offsets: &c.offsets,
+                brightening: &c.brightening,
+                dust: c.dust.as_ref().filter(|m| !m.is_empty()),
+                regional: c.regional.as_deref(),
+                motion: a.motion.as_deref(),
+                disc: a.disc.as_ref(),
+                light: light.as_deref(),
+            },
+            measured: c.size,
+        })
+        .collect();
+    export::render_lanes(seq, &lanes, film, rep)
 }
 
 /// A frame for the screen: 8-bit sRGB, RGBA.
@@ -3261,12 +3356,15 @@ pub const MAX_FILL: usize = 12;
 /// from frame to frame on purpose: only what the deflicker leaves of that counts.
 #[must_use]
 pub fn odd_frames(a: &Analysis) -> Vec<usize> {
-    let evened = a
-        .disc
-        .as_ref()
-        .filter(|d| d.by_light)
-        .map(|_| apply(&a.compensated, &a.corrections));
-    lapsewerk_core::quality::outliers(evened.as_ref().unwrap_or(&a.compensated), OUTLIER_STOPS)
+    lapsewerk_core::quality::outliers(&steady_brightness(a), OUTLIER_STOPS)
+}
+
+/// Every frame's brightness as [`odd_frames`] looks at it.
+pub(crate) fn steady_brightness(a: &Analysis) -> std::borrow::Cow<'_, [Option<f64>]> {
+    match &a.disc {
+        Some(d) if d.by_light => apply(&a.compensated, &a.corrections).into(),
+        _ => a.compensated.as_slice().into(),
+    }
 }
 
 /// The analysis's warnings for the frames of `seq`.

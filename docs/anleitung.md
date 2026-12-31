@@ -19,7 +19,19 @@ Beim ersten Start erklärt eine kurze Einführung (vier Seiten) das Wichtigste; 
 zurück. In jedem Schritt öffnet das **?** oben (oder **F1**) eine Hilfe zu diesem Schritt mit Tipps für die Aufnahme.
 
 Auf der **Startseite** wählst du den Ordner mit der Fotoserie (oder ziehst ihn ins Fenster); die letzten Projekte
-öffnen sich mit einem Klick. Dann führen sechs Schritte durch das Projekt:
+öffnen sich mit einem Klick. Dann führen sechs Schritte durch das Projekt.
+
+**Automatisch** (Startseite, *Film automatisch machen*, oder unten in Schritt 1): Lapsewerk geht alle Schritte selbst durch, und am Ende
+liegt ein fertiger Film in `Lapsewerk-Export`. Liegen mehrere Serien im Ordner, fragt es vorher, welche. Es erkennt, ob die
+Serie bei Tag, bei Nacht (oder Dämmerung) oder über den Wechsel dazwischen aufgenommen ist, und wählt danach Helligkeit und Schärfe. Format ist
+4K, bei kleineren Fotos Full HD, mit 25 Bildern/s. Probefotos am Anfang und Ende lässt es weg. Danach zeigt es, was gewählt
+wurde; *Etwas ändern* öffnet dieselbe Serie in den normalen Schritten. Hast du an der Serie schon gearbeitet, gelten deine
+Einstellungen und deine Keyframes. Im Projekt merkt sich die App dabei den neuen Filmnamen. Ein früherer Film wird
+nie ersetzt, der neue heißt dann zum Beispiel `Name-2.mov`. Einzelne Fotos ersetzt die Automatik nur, wenn sie sicher ein Blitz oder ein
+Scheinwerfer sind; sie nennt die Nummern, und *Meine Fotos behalten* macht den Film ohne diesen Eingriff neu. Mit bearbeiteten Keyframes
+ersetzt sie nichts. Funktionen in Erprobung schaltet die Automatik nie ein. Kommandozeile: `lapsewerk auto ORDNER`.
+
+Die sechs Schritte:
 
 1. **Bilder:** wie viele Bilder es sind, das Intervall und ob Bilder fehlen oder kaputt sind (sie werden weggelassen
    und ihre Stelle später gefüllt) → *Analyse starten*. Liegen die ersten oder letzten Fotos durch eine lange Pause
@@ -60,6 +72,10 @@ Auf der **Startseite** wählst du den Ordner mit der Fotoserie (oder ziehst ihn 
    Hoch-/Querformate werden gemeldet. Die Bildnummern springen zur Stelle. In der Vorschau (*Bild für Bild*) lässt
    sich jedes Bild auch von Hand ersetzen. Die Analyse wird neben den Fotos gespeichert: beim Wiederöffnen wird
    nicht neu gemessen, solange Fotos und Keyframes gleich bleiben.
+   Unter den Hinweisen steht auch, wenn **mit der Kamera etwas schiefging**: Linse beschlagen, Schärfe verrutscht, Stativ angestoßen,
+   einzelne Fotos unscharf – mit der Bildnummer. Es ist nur ein Hinweis, am Film ändert sich nichts. Der Hinweis auf eine beschlagene Linse ist
+   in Erprobung: Kurze Serien und ein sehr leichter oder sehr plötzlicher Beschlag werden nicht immer erkannt, und beim Wechsel zwischen Tag und
+   Nacht sagt Lapsewerk dazu nichts. In der Kommandozeile stehen dieselben Zeilen im Protokoll von `analyze`.
 3. **Keyframes:** *Vorschläge als Keyframes anlegen*, ein Bild wählen, mit den Reglern einstellen und *Keyframe
    speichern*. Es gilt der **Auto-Übergang**: angelegte, aber nie bearbeitete Keyframes stehen in der
    Liste als *automatisch* und folgen den bearbeiteten (sie werden aus ihnen überblendet und gespeichert, entlang
@@ -147,7 +163,7 @@ Auf der **Startseite** wählst du den Ordner mit der Fotoserie (oder ziehst ihn 
    **Probevideo** rechnet schnell eine kleine Fassung (960 × 540) mit allen Einstellungen, auch Staub, Rauschen,
    Sternen und Kamerafahrt, und legt sie in `Lapsewerk-Export` („… – Probe“: am Mac ein Video, sonst Bilder).
    **Ergebnis nachmessen** misst den fertigen Look einmal nach (wie `--verify`): Restflackern von Bild zu Bild
-   (sichtbar ab etwa 0,01 Blenden) und, wenn eine Stelle heraussticht, den unruhigsten Abschnitt, dazu langsame Wellen
+   (sichtbar ab etwa 0,01 Blenden; gemessen ohne Entrauschen, Überblenden und Himmelsarbeit) und, wenn eine Stelle heraussticht, den unruhigsten Abschnitt, dazu langsame Wellen
    oder Knicke über 10–20 Bilder (ab 0,03 Blenden). Ersetzte Blitzbilder
    und gefüllte Lücken zählen nicht mit. Es dauert etwa doppelt so lange wie der Ausgleich.
 6. **Export:** Format wählen (4K, Full HD, Hochkant; am Mac als Video, sonst als Bildfolge) → *Video erstellen* bzw.
@@ -169,6 +185,11 @@ Auf der **Startseite** wählst du den Ordner mit der Fotoserie (oder ziehst ihn 
    Log rät dann zu einem Keyframe mit eigenem, für die Nacht kühlerem Weißabgleich.
    Gezählt wird in den gelieferten Bildern in ihrer Größe, ohne Weiß und Schwarz; ein Scope, das jedes Pixel an der
    Kanalgrenze zählt, zeigt deshalb oft längere Abschnitte.
+
+**Weitere Formate im selben Durchgang** (Schritt 6, *+ Format*): zum Beispiel quer und hochkant, dazu ein Quadrat, jedes als Video oder Bildfolge und mit
+eigenem Ausschnitt, den du im kleinen Bild verschiebst. Die Fotos werden dafür nur einmal gelesen, das spart je nach Serie bis etwa ein Drittel der
+Zeit. Bei Nachtserien mit aufwendigem Himmel ist es kaum schneller. Jedes Format sieht genau so aus, als wäre es allein exportiert. Alles andere (Look,
+Helligkeit, Bildrate) gilt für alle. Abgebrochene Bildfolgen setzt *Fortsetzen* fort, ein Video beginnt neu. Kommandozeile: `--also`.
 
 **Gemeinsamer Film** (Schritt 6, *Zum gemeinsamen Film hinzufügen*): setzt mehrere Projekte zu einem Video zusammen, mit hartem Schnitt oder weichem Übergang. Füge die erste Serie hinzu, öffne die nächste und füge sie dort ebenso hinzu. Jede
 Serie behält ihre Einstellungen. Größe, Bildrate und Format gelten für den ganzen Film. Ein weicher Übergang macht den Film
@@ -341,11 +362,35 @@ lapsewerk render ORDNER --out film.mov --reference 0,0,1,0.4
 ```
 Die vier Zahlen sind X, Y, Breite und Höhe als Anteile des Bildes. `0,0,1,0.4` sind die oberen 40 %.
 
+**Ohne Einstellungen zum fertigen Film** (wie *Automatisch* in der App):
+```sh
+lapsewerk auto ORDNER
+```
+Bei mehreren Serien im Ordner listet es sie auf; mit `--series 1` nimmst du eine davon. Optionen von `render` dahinter gelten zusätzlich.
+Fotos, Keyframes und Projekt ändert `lapsewerk auto` nicht. Mit `--series` gelten die Einstellungen eines vorhandenen Projekts nicht.
+
+**Quer und hochkant in einem Durchgang:**
+```sh
+lapsewerk render ORDNER --out quer.mov --codec hevc --also size=1080x1920,position=0.4:0.5,codec=hevc,out=hochkant.mov
+```
+
+**Sternschnuppen suchen:** In der App in Schritt 4, *Sternschnuppen suchen*, oder:
+```sh
+lapsewerk analyze ORDNER --meteors --meteor-list LISTE --meteor-image sammelbild.tif
+```
+Liegt in `LISTE` schon eine frühere Liste, bleibt sie, und die neue kommt nach `LISTE-2`.
+Lapsewerk listet kurze Lichtspuren auf, die nur auf einem Foto zu sehen sind, und schätzt, wie wahrscheinlich es eine Sternschnuppe ist. Ganz sicher ist
+das nie: Auch ein kurz aufblitzender Satellit sieht so aus. Schau dir die Funde deshalb an. Auf Wunsch setzt es die gewählten auf ein Foto zusammen (Sammelbild) und führt
+sie dabei dem drehenden Himmel nach. So waren sie nie gleichzeitig zu sehen; das steht auch in der Datei. Am Film ändert sich nichts.
+
 **Nachthimmel und Milchstraße:**
 ```sh
 lapsewerk render ORDNER --out nacht.mov --denoise 2 --light-pollution 1 --sky 0,0,1,0.6 --reduce-stars 0.4
 ```
 - `--denoise 2` entrauscht über je 2 Bilder davor und danach.
+- `--denoise 3 --denoise-stars` (Schritt 4, „Rauschen entfernen“, dann „den Sternen folgen“) legt die Bilder vorher Stern auf Stern. Der Himmel
+  wird ruhiger, und schwache Sterne bleiben erhalten, die sonst blasser würden. Wolken und Landschaft verwischen nicht. Wo zu wenige
+  Sterne zu sehen sind, bleibt der Himmel, wie er ist; das Protokoll nennt die Bilder. In 4K dauert ein Bild damit knapp doppelt so lange.
 - `--light-pollution 1` nimmt die Lichtglocke einer Stadt oder das Mondlicht aus dem Himmel. Lapsewerk sucht den
   Himmel im ersten Bild selbst und korrigiert bis zum Horizont, auch hinter Bergen; das Land behält sein Licht.
   `--sky` legt fest, wo die Lichtglocke gemessen wird (und wo der Himmel ist, falls keiner gefunden wird). Die helle
@@ -528,7 +573,7 @@ am Anschlag endet. Wer beide Fassungen abgibt, vergleicht sie am besten vorher.
 | `--hdr pq\|hlg`, `--hdr-peak EV` | HDR-Video |
 | `--deflicker N` | Glättung des Deflickers in Bildern (Standard 8, mehr = ruhiger, 0 = aus) |
 | `--passes 1\|2` | 2 (Standard): ein zweiter Messdurchgang am fertig korrigierten Bild |
-| `--verify` | am Ende nachmessen, wie viel Flackern übrig ist |
+| `--verify` | am Ende nachmessen, wie viel Flackern übrig ist (ohne Entrauschen, Überblenden und Himmelsarbeit; das steht dann dabei) |
 | `--regional 6x4` | regionaler Deflicker in Kacheln (experimentell; glättet auch echte Bewegung wie Wolken) |
 | `--replace-outliers` | auffällige Einzelbilder (Blitz, Scheinwerfer) durch ihre Nachbarn ersetzen |
 | `--fill-gaps` | Pausen der Aufnahme mit Zwischenbildern füllen |
@@ -544,6 +589,8 @@ am Anschlag endet. Wer beide Fassungen abgibt, vergleicht sie am besten vorher.
 | `--fade-in S`, `--fade-out S` | in S Sekunden aus dem Schwarz kommen, am Ende ins Schwarz gehen |
 | `--series N\|FOTO` | nur eine Serie des Ordners: ihre Nummer aus `lapsewerk series` oder der Name eines Fotos daraus |
 | `--denoise R` | zeitliches Entrauschen über R Bilder je Seite (1–4; 2 ist ein guter Anfang) |
+| `--denoise-stars` | mit `--denoise`: dem drehenden Sternenhimmel folgen, bevor gemittelt wird (3 Bilder je Seite sind ein guter Anfang) |
+| `--also ANGABEN` | eine weitere Ausgabe im selben Durchgang, mehrfach möglich: `size=BxH,position=X:Y,codec=C,bitrate=BPS,curve=srgb\|709,out=PFAD`; `out` steht am Ende, der Rest ist freiwillig; `codec=tiff`, `dpx` oder `exr` schreibt eine Bildfolge |
 | `--tween N` | N Zwischenbilder entlang der Bewegung (1–3) |
 | `--blend N` | Bewegungsunschärfe aus N Bildern (2–8) |
 | `--light-pollution F`, `--sky X,Y,B,H` | Lichtverschmutzung entfernen |

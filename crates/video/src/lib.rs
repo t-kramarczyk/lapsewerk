@@ -9,6 +9,7 @@
 //! process is interrupted (Ctrl-C), since destructors do not run then.
 
 pub mod frames;
+pub mod picture;
 pub mod space;
 pub mod still;
 pub use frames::FrameWriter;
@@ -479,11 +480,12 @@ pub fn stale_partials(target: &Path) -> Vec<PathBuf> {
 const KEPT_BESIDE: &str = "appeared while the movie was rendered and was kept; the new movie is ";
 
 /// The finished movie an error in words speaks of: its name was taken by another file while it was
-/// rendered, that file was kept, and the movie lies beside it.
+/// rendered, that file (first) was kept, and the movie (second) lies beside it.
 #[must_use]
-pub fn kept_beside(error: &str) -> Option<PathBuf> {
-    let (_, path) = error.split_once(KEPT_BESIDE)?;
-    Some(PathBuf::from(path)).filter(|p| p.is_file())
+pub fn kept_beside(error: &str) -> Option<(PathBuf, PathBuf)> {
+    let (there, path) = error.split_once(KEPT_BESIDE)?;
+    let there = there.trim_end().trim_end_matches(':');
+    Some((PathBuf::from(there), PathBuf::from(path))).filter(|(_, p)| p.is_file())
 }
 
 /// Moves the finished movie `partial` to `target` without replacing anything: a file that appeared at

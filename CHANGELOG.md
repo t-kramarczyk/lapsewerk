@@ -1,5 +1,31 @@
 # Änderungen
 
+## 0.4.7 (31.12.2026)
+
+Fünf neue Funktionen. Ohne sie bleibt jeder Film, wie er mit 0.4.6 war.
+
+**Bitte vor dem Update lesen:** Einen angefangenen Bilderordner aus 0.4.6 setzt 0.4.7 nicht fort. Stell ihn noch mit 0.4.6 fertig oder beginne in einem
+neuen Ordner neu. Deine Projekte bleiben erhalten.
+
+- **Automatisch zum fertigen Film** (Startseite und Schritt 1, `lapsewerk auto`): Ordner wählen, und Lapsewerk macht den Rest. Es erkennt, ob die Serie bei
+  Tag, bei Nacht oder über den Wechsel dazwischen entstand, und zeigt am Ende, was es gewählt hat. Danach kannst du alles ändern.
+  Frühere Filme bleiben. Ersetzt wird ein Foto nur, wenn es sicher ein Blitz oder Scheinwerfer ist; die App nennt die Nummern und
+  nimmt es auf Klick zurück. Von deinem Projekt übernimmt die App alle Einstellungen und merkt sich dort den neuen Filmnamen.
+  `lapsewerk auto` ändert an Fotos, Keyframes und Projekt gar nichts.
+- **Mehrere Formate in einem Durchgang** (Schritt 6 „+ Format“, `--also`): zum Beispiel quer und hochkant, jedes mit eigenem Ausschnitt. Die Fotos werden nur
+  einmal gelesen. Das spart je nach Serie bis etwa ein Drittel der Zeit; bei aufwendigen Nachtserien kaum. Jedes Format ist genau so gut wie allein
+  exportiert.
+- **Ruhiger Sternenhimmel** (Schritt 4 „Rauschen entfernen“, dann „den Sternen folgen“, `--denoise-stars`): Lapsewerk legt die Bilder Stern auf Stern,
+  bevor es das Rauschen mittelt. Schwache Sterne bleiben erhalten, Wolken und Landschaft verwischen nicht. Flackert der Himmel als
+  Ganzes, wird auch das geglättet. Um helle Wolken kann ein leicht körniger Rand bleiben. Der Export dauert damit knapp doppelt so lange.
+- **Sternschnuppen finden** (Schritt 4, `lapsewerk analyze --meteors`): listet mögliche Sternschnuppen mit Bild und Uhrzeit auf und setzt sie auf Wunsch zu
+  einem Bild zusammen. Bitte ansehen: Manchmal ist es ein Satellit oder ein Flugzeug, und sehr schwache werden übersehen.
+- **Hinweise zur Aufnahme** (Schritt 2): Lapsewerk sagt, wenn die Schärfe verrutscht, das Stativ angestoßen wurde oder einzelne Fotos
+  unscharf sind. In Erprobung ist der Hinweis auf eine beschlagene Linse: Er ist nur mit künstlichem Beschlag geprüft, übersieht einen Teil und
+  schweigt beim Wechsel zwischen Tag und Nacht. Am Film ändert sich dadurch nichts.
+- **Behoben:** `--resume` rechnete bei einer Einblendung fertige schwarze Bilder noch einmal. Fehlt ein Bild in einem Ordner, neben dem ein
+  Film mit entstand, ergänzt `--resume` jetzt nur das Bild und lässt den Film stehen.
+
 ## 0.4.6 (29.12.2026)
 
 Vier neue Funktionen. Alle sind zuerst aus: Wer nichts einschaltet, bekommt denselben Film wie mit 0.4.5.

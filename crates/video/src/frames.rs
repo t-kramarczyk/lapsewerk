@@ -385,7 +385,7 @@ fn holds_text(dir: &Path, stem: &str, format: FrameFormat) -> String {
 /// Why frames in format `there` are not resumed as `here`.
 fn other_format(there: FrameFormat, here: FrameFormat) -> String {
     format!(
-        "its frames are {} files, here {} is asked for: resuming would mix them; overwrite instead (replaces them)",
+        "its frames are {} files, here {} is asked for: resuming would mix them; render into a new folder (another --out) or overwrite instead (replaces them)",
         there.name(),
         here.name()
     )
@@ -841,9 +841,9 @@ fn foreign_error(dir: &Path, n: usize) -> Error {
     }
 }
 
-/// The first of `count` frames that is cut short, judged by size alone (no frame decoded): a DPX
-/// frame has one size; a TIFF or EXR frame under a third of the series' middle size is no whole
-/// frame of it.
+/// The first of `count` frames that is cut short (no frame decoded): a DPX frame has one size; a TIFF or EXR
+/// frame says itself where it ends. Its size says nothing: packed, a black frame (a fade) is a thousandth
+/// of the others.
 fn first_cut_short(
     dir: &Path,
     stem: &str,
@@ -861,13 +861,10 @@ fn first_cut_short(
             sizes.iter().position(|s| *s != whole)
         }
         FrameFormat::Tiff | FrameFormat::Exr => {
-            let mut sorted = sizes.clone();
-            sorted.sort_unstable();
-            let middle = sorted.get(sorted.len() / 2).copied().unwrap_or(0);
             (0..count).find(|&i| {
-                sizes.get(i).is_none_or(|s| *s < middle / 3)
+                sizes.get(i).is_none_or(|s| *s == 0)
                     // TIFF: its own description says where its pictures end (a few hundred
-                    // bytes read): one cut off anywhere past its header is found.
+                    // bytes read): one cut off anywhere is found.
                     || (format == FrameFormat::Tiff
                         && !tiff_whole(&frame_path_as(dir, stem, i, format)))
                     || (format == FrameFormat::Exr
@@ -2003,7 +2000,7 @@ fn preflight_with(
             .filter(|c| !c.starts_with("PQ"))
     {
         return Err(target(format!(
-            "its frames were rendered with other settings (curve: there {curve}, here PQ (HDR)): resuming would mix two renders; overwrite instead"
+            "its frames were rendered with other settings (curve: there {curve}, here PQ (HDR)): resuming would mix two renders; render into a new folder (another --out) or overwrite them instead"
         )));
     }
     // A PQ resume needs the light of the frames there (as the writer checks, but before any
@@ -2017,7 +2014,7 @@ fn preflight_with(
             .count();
         if there - measured.min(there) > 2 {
             return Err(target(format!(
-                "{} of its {there} frames have no light measurement (a copy without the hidden {LIGHT} file?): resuming would give wrong HDR10 figures; overwrite instead",
+                "{} of its {there} frames have no light measurement (a copy without the hidden {LIGHT} file?): resuming would give wrong HDR10 figures; render into a new folder (another --out) or overwrite them instead",
                 there - measured.min(there)
             )));
         }
@@ -2061,11 +2058,11 @@ pub fn resume_preflight(dir: &Path, format: FrameFormat, early: &str) -> Result<
             reason: format!(
                 "its frames were rendered with other settings ({why}): resuming would mix two renders; {}",
                 if why.contains("made by an earlier version") {
-                    "frames of an earlier version cannot be continued: overwrite instead"
+                    "frames of an earlier version cannot be continued: render into a new folder (another --out) or overwrite them instead"
                 } else if why.contains("program:") {
-                    "frames of another program or LightCraft cannot be continued with this one: finish them with that one, or overwrite instead"
+                    "frames of another program or LightCraft cannot be continued with this one: finish them with that one, or render into a new folder (another --out) or overwrite them instead"
                 } else {
-                    "resume with the settings (and program) there, or overwrite instead"
+                    "resume with the settings (and program) there, or render into a new folder (another --out) or overwrite them instead"
                 }
             ),
         }),
@@ -2242,11 +2239,11 @@ impl FrameWriter {
                 return Err(target(format!(
                     "its frames were rendered with other settings ({why}): resuming would mix two renders; {}",
                     if why.contains("made by an earlier version") {
-                        "frames of an earlier version cannot be continued: overwrite instead"
+                        "frames of an earlier version cannot be continued: render into a new folder (another --out) or overwrite them instead"
                     } else if why.contains("program:") {
-                        "frames of another program or LightCraft cannot be continued with this one: finish them with that one, or overwrite instead"
+                        "frames of another program or LightCraft cannot be continued with this one: finish them with that one, or render into a new folder (another --out) or overwrite them instead"
                     } else {
-                        "resume with the settings (and program) there, or overwrite instead"
+                        "resume with the settings (and program) there, or render into a new folder (another --out) or overwrite them instead"
                     }
                 )));
             }
@@ -2427,7 +2424,7 @@ impl FrameWriter {
                     let measured = (0..there).take_while(|i| kept.contains_key(i)).count();
                     if there - measured > 2 {
                         return Err(target(format!(
-                            "{} of its {there} frames have no light measurement (a copy without the hidden {LIGHT} file?): resuming would give wrong HDR10 figures; overwrite instead",
+                            "{} of its {there} frames have no light measurement (a copy without the hidden {LIGHT} file?): resuming would give wrong HDR10 figures; render into a new folder (another --out) or overwrite them instead",
                             there - measured
                         )));
                     }
@@ -3170,6 +3167,52 @@ mod tests {
             FrameWriter::create_as(&dir, settings(), FrameFormat::Dpx, false, true, "a offsets 0").unwrap();
         assert_eq!(w.next(), 1);
         drop(w);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_black_frame_of_a_fade_is_no_frame_cut_short() {
+        let base = std::env::temp_dir().join(format!("lapsewerk-frames-black-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let settings = || VideoSettings {
+            width: 64,
+            height: 64,
+            ..settings()
+        };
+        for (format, name) in [(FrameFormat::Tiff, "tiff"), (FrameFormat::Exr, "exr")] {
+            let dir = base.join(name);
+            let mut w =
+                FrameWriter::create_as(&dir, settings(), format, false, false, "a offsets 0").unwrap();
+            let mut v = 7u32;
+            for i in 0..6 {
+                let frame: Vec<u16> = (0..64 * 64 * 3)
+                    .map(|_| {
+                        v = v.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        if i == 0 { 0 } else { (v >> 16) as u16 }
+                    })
+                    .collect();
+                w.push(&frame, 64, 0, 0).unwrap();
+            }
+            drop(w);
+            let size = |i| {
+                std::fs::metadata(frame_path_as(&dir, name, i, format))
+                    .unwrap()
+                    .len()
+            };
+            if format == FrameFormat::Tiff {
+                assert!(size(0) * 3 < size(1), "{} {}", size(0), size(1));
+            }
+            let w = FrameWriter::create_as(&dir, settings(), format, false, true, "a offsets 0").unwrap();
+            assert_eq!(w.next(), 6, "{name}");
+            drop(w);
+            // One really cut short is still found.
+            let cut = frame_path_as(&dir, name, 3, format);
+            let bytes = std::fs::read(&cut).unwrap();
+            std::fs::write(&cut, &bytes[..bytes.len() - 40]).unwrap();
+            let w = FrameWriter::create_as(&dir, settings(), format, false, true, "a offsets 0").unwrap();
+            assert_eq!(w.next(), 3, "{name}");
+            drop(w);
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 

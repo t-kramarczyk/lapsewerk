@@ -72,6 +72,8 @@ impl Doing {
             Self::Step(Step::Dust) => 4,
             Self::Step(Step::Render) => 5,
             Self::Step(Step::Calibrate) => 7,
+            Self::Step(Step::Meteors) => 8,
+            Self::Step(Step::Flaws) => 9,
         }
     }
 }
@@ -127,7 +129,8 @@ pub struct Opened {
 /// How a task ended.
 pub enum Outcome {
     Opened(Box<Opened>),
-    Analysed(Box<Analysis>),
+    /// The analysis, and what went wrong with the camera.
+    Analysed(Box<Analysis>, Vec<lapsewerk_core::check::Flaw>),
     /// With the analysis they were worked out from, when it was made anew for them, and its settings.
     Corrected(
         Box<Corrected>,
@@ -135,6 +138,9 @@ pub enum Outcome {
     ),
     Exported(PathBuf),
     Calibrated(lapsewerk_develop::calibrate::Calibrated),
+    /// The possible shooting stars found, and the picture made of them.
+    Meteors(Box<lapsewerk_studio::meteors::Found>),
+    Composite(lapsewerk_studio::meteors::Placed),
     /// A delivery checked against its checksums: frames as written, and those that differ.
     Verified(usize, Vec<String>),
     Failed(String),

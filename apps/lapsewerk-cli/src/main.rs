@@ -23,6 +23,7 @@ macro_rules! println {
     }};
 }
 
+mod auto;
 mod bench;
 mod film;
 
@@ -94,7 +95,10 @@ const CAMERA_LOOK: &str = "camera-look";
 const USAGE: &str = "\
 usage:
   lapsewerk import  <folder> [--skip-foreign on|off|auto]   (frames, timing, exposure steps → <folder>/lapsewerk.json)
-  lapsewerk analyze <folder> [--csv FILE] [--write-keyframes] [OPTIONS]
+  lapsewerk analyze <folder> [--csv FILE] [--write-keyframes] [--meteors] [--meteor-list DIR] [--meteor-image FILE.tif] [OPTIONS]
+  lapsewerk auto    <folder> [--series N] [OPTIONS]   (a finished video without a question: what fits the
+                    series is chosen, as the app's one click does; into <folder>/Lapsewerk-Export, never over
+                    an earlier video; a folder with a project is rendered with its settings)
   lapsewerk series  <folder>   (a folder of several series and single photos: which are in it)
   lapsewerk bench   <folder> [--frames N] [--size WxH]   (where render time goes)
   lapsewerk calibrate <folder>… [--out DIR]   (a colour profile of your camera from many of your raw
@@ -105,11 +109,19 @@ usage:
   lapsewerk render  <folder> --from-project [OPTIONS]   (exactly as set in the app; options given win)
   lapsewerk film    --out FILM.mov [--transition S] [--fade-in S] [--fade-out S] [--size WxH] [--fps N] …
                     --scene <folder> [OPTIONS] --scene <folder> [OPTIONS] …   (several series in one film)
-  lapsewerk render  <folder> --out FILE.mov [--size WxH] [--position X,Y] [--move-from X,Y,ZOOM] [--move-to X,Y,ZOOM] [--fps 25] [--codec prores422hq|prores422|prores4444|hevc]
-                    [--bitrate BPS] [--transfer srgb|rec709] [--hdr pq|hlg] [--hdr-peak EV] [--deflicker N] [--passes 1|2] [--verify] [--regional 6x4] [--denoise R] [--blend N] [--tween N] [--stabilize] [--hold-disc] [--dust] [--light-pollution F] [--reduce-stars F] [--star-trails N] [--remove-trails moving|all] [--remove-birds] [--sky X,Y,W,H] [--replace-outliers] [--fill-gaps] [--keep-light F] [--wb-smooth on|off|auto] [--skip-foreign on|off|auto] [--auto-brightness] [--base-look] [--render-jobs N] [--overwrite] [--sequence] [--frames tiff|dpx|exr] [--name NAME] [--timecode HH:MM:SS:FF] [--movie] [--resume] [--fit-orientation] [--sharpen F] [--subpixel] [--replace-frames N,N] [OPTIONS]
+  lapsewerk render  <folder> --out FILE.mov [--also …] [--size WxH] [--position X,Y] [--move-from X,Y,ZOOM] [--move-to X,Y,ZOOM] [--fps 25] [--codec prores422hq|prores422|prores4444|hevc]
+                    [--bitrate BPS] [--transfer srgb|rec709] [--hdr pq|hlg] [--hdr-peak EV] [--deflicker N] [--passes 1|2] [--verify] [--regional 6x4] [--denoise R] [--denoise-stars] [--blend N] [--tween N] [--stabilize] [--hold-disc] [--dust] [--light-pollution F] [--reduce-stars F] [--star-trails N] [--remove-trails moving|all] [--remove-birds] [--sky X,Y,W,H] [--replace-outliers] [--fill-gaps] [--keep-light F] [--wb-smooth on|off|auto] [--skip-foreign on|off|auto] [--auto-brightness] [--base-look] [--render-jobs N] [--overwrite] [--sequence] [--frames tiff|dpx|exr] [--name NAME] [--timecode HH:MM:SS:FF] [--movie] [--resume] [--fit-orientation] [--sharpen F] [--subpixel] [--replace-frames N,N] [OPTIONS]
 analyze:
   --write-keyframes    make the suggested keyframes: an XMP sidecar, to edit in LightCraft, beside
                        each suggested frame that has none (existing sidecars are never changed)
+  --meteors            look for possible shooting stars: trails of light in the night sky seen in one photo
+                       only, listed with photo, time and how likely each is one (likely, possible, unsure)
+  --meteor-list DIR    the list as a table (CSV) with a small picture of each, into DIR
+  --meteor-image F.tif one picture of the likely ones on one photo: a composite (it says so in its file),
+                       16-bit TIFF with a JPEG beside it; --overwrite replaces it
+  --meteor-pick LIST   which of them: likely (default), all, or numbers of the list (2,5,7)
+  --meteor-base N      the photo they go on (default: that of the middle one)
+  --meteor-still       each where it was in its photo (by default at its place among the stars)
 options:
   --edge PX            size of the measuring renders (768)
   --jobs N             measuring threads
@@ -153,6 +165,12 @@ render:
   --from-project       the settings the app saved for this folder (lapsewerk.json); options after
                        it change single ones
   --out PATH           the movie (.mov), or with --sequence the folder for the frames
+  --also SPEC          one more output of the same render, may be given several times: another size, crop or
+                       format of the same video, each exactly as a render of it alone; the photos are read
+                       once for all of them. SPEC: size=WxH,position=X:Y,codec=C,out=PATH, out last, the
+                       others as in --size, --position and --codec or left out (as in the first output);
+                       codec=tiff, dpx or exr writes a folder of frames; also bitrate=BPS, curve=srgb|709.
+                       --also size=1080x1920,position=0.4:0.5,codec=hevc,out=upright.mov
   --size WxH           video size; default 3840x2160, or 2160x3840 when the frames are upright
   --fps N              frames a second (25; 23.976, 29.97, 59.94 or 30000/1001 for NTSC rates)
   --codec C            prores422hq (default), prores422, prores4444 or hevc (movies, Mac only)
@@ -258,6 +276,11 @@ render:
   --fill-gaps          put blended frames into pauses of the capture (a card change), so the
                        video does not jump there
   --denoise R          temporal noise reduction over R frames on each side (1-4; 2 is a good start)
+  --denoise-stars      with --denoise, a night sky: the stars turn a little from frame to frame; with
+                       this they are followed, so the sky is averaged star on star and loses its noise
+                       without losing faint stars (3 frames each side are a good start). Clouds, the
+                       land and what flies by are not smeared; where too few stars are seen (clouds,
+                       twilight) the sky is left as it is, and the frames are named
   --denoise-tolerance T  how much change counts as noise, in multiples of it (default 1; 2 averages more)
 film (several series in one film; each keeps its own settings):
   --scene FOLDER [OPTIONS]  a series, in the film's order, with the options `render` takes; with
@@ -304,7 +327,50 @@ struct Args {
     list_camera_profiles: bool,
     /// `--camera-profile camera-look`: the camera look asked for by name (over a project's profile).
     camera_look_asked: bool,
+    /// `--meteors`: possible shooting stars looked for (`analyze` only).
+    meteors: Option<MeteorArgs>,
     render: Option<RenderArgs>,
+    /// `--also`: further outputs of the same render.
+    also: Vec<lapsewerk_studio::outputs::Extra>,
+    /// `lapsewerk auto`: what fits the series is chosen after its analysis.
+    auto: Option<Auto>,
+}
+
+/// How `lapsewerk auto` runs ([`auto`]).
+#[derive(Clone, Copy)]
+struct Auto {
+    /// With the settings of the folder's project, so nothing is chosen.
+    own: bool,
+    /// `--sharpen` was given.
+    sharpen_given: bool,
+}
+
+impl Args {
+    /// Every output of the render, the first (`--out`) first.
+    fn outputs(&self) -> Vec<RenderArgs> {
+        self.render.as_ref().map_or_else(Vec::new, |r| {
+            std::iter::once(r.clone())
+                .chain(self.also.iter().map(|e| e.args(r)))
+                .collect()
+        })
+    }
+}
+
+/// Looking for shooting stars (`--meteors` and what goes with it).
+#[derive(Clone, Default)]
+struct MeteorArgs {
+    /// `--meteor-list`: the folder for the table and the small pictures.
+    list: Option<PathBuf>,
+    /// `--meteor-image`: the composite's TIFF.
+    image: Option<PathBuf>,
+    /// `--meteor-pick`: numbers of the list (from 1); empty: the likely ones, or all of them.
+    pick: Vec<usize>,
+    pick_all: bool,
+    /// `--meteor-base`: the photo they go on (from 1).
+    base: Option<usize>,
+    /// `--meteor-still`: each where it was in its photo, the turning of the sky left out.
+    still: bool,
+    overwrite: bool,
 }
 
 /// `--option=value` as `--option value`, as most programs take it (`--name=SHOT010`); a lone
@@ -327,7 +393,11 @@ fn main() -> ExitCode {
         let folders = lapsewerk_video::frames::release_all_locks();
         eprintln!(
             "\nlapsewerk: interrupted{}",
-            if movies > 0 { "; partial movie deleted" } else { "" }
+            match movies {
+                0 => "",
+                1 => "; partial movie deleted (a movie is always made from its start)",
+                _ => "; partial movies deleted (a movie is always made from its start)",
+            }
         );
         // A frame sequence stopped: the frames written stay, and going on makes only the rest.
         for d in folders {
@@ -387,6 +457,7 @@ fn main() -> ExitCode {
             Err("folder missing: lapsewerk --camera-profiles FOLDER".to_owned())
         }
         Some("--camera-profiles") => parse(&args, false).and_then(camera_profile_chosen).map(|_| ()),
+        Some("auto") => auto::run(rest),
         Some("film") => film::run(rest),
         Some("bench") => bench::run(rest),
         Some("import") => import(rest),
@@ -458,17 +529,25 @@ fn from_project(args: Vec<String>) -> Result<Vec<String>, String> {
     let here_abs = here.canonicalize().unwrap_or_else(|_| here.to_path_buf());
     let mut saved = saved;
     for k in 1..saved.len() {
-        if saved.get(k - 1).map(String::as_str) != Some("--out") {
-            continue;
-        }
+        let also = match saved.get(k - 1).map(String::as_str) {
+            Some("--out") => false,
+            Some("--also") => true,
+            _ => continue,
+        };
         if let Some(v) = saved.get_mut(k) {
+            // (of a further output the path is what comes after `out=`, its last part)
+            let mut before = String::new();
+            if also && let Some((b, path)) = v.split_once("out=") {
+                before = format!("{b}out=");
+                *v = path.to_owned();
+            }
             let p = std::path::PathBuf::from(&*v);
             if let Some(inside) = was
                 .as_ref()
                 .filter(|w| **w != here_abs)
                 .and_then(|w| p.strip_prefix(w).ok())
             {
-                *v = here.join(inside).to_string_lossy().into_owned();
+                *v = before + &here.join(inside).to_string_lossy();
                 continue;
             }
             let elsewhere = p
@@ -477,6 +556,7 @@ fn from_project(args: Vec<String>) -> Result<Vec<String>, String> {
             if elsewhere && let Some(name) = p.file_name() {
                 *v = here.join(name).to_string_lossy().into_owned();
             }
+            v.insert_str(0, &before);
         }
     }
     // Options given win: the project's same option goes, and those it contradicts.
@@ -655,6 +735,20 @@ fn from_project(args: Vec<String>) -> Result<Vec<String>, String> {
                 }
                 k += 2;
             }
+            "--also" => {
+                if let Some(v) = out.get(k + 1) {
+                    let abs = lapsewerk_studio::outputs::Extra::parse(v).map_or_else(
+                        |_| v.clone(),
+                        |mut e| {
+                            e.out = plain_path(&e.out);
+                            e.text()
+                        },
+                    );
+                    spelled.push("--also".to_owned());
+                    spelled.push(quote(&abs));
+                }
+                k += 2;
+            }
             _ => {
                 let a = if k == 1 {
                     plain_path(Path::new(a)).display().to_string()
@@ -730,11 +824,13 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
     let mut list_camera_profiles = false;
     let mut hot_pixels = true;
     let mut write_keyframes = false;
+    let mut meteors: Option<MeteorArgs> = None;
     let mut reference = None;
     let cores = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
     // A measuring job holds one decoded raw at a time; four keep 16 GB machines comfortable.
     let mut jobs = (cores / 2).clamp(1, 4);
     let mut out = None;
+    let mut also: Vec<lapsewerk_studio::outputs::Extra> = Vec::new();
     let mut size = None;
     let mut position = (0.5, 0.5);
     let (mut move_from, mut move_to) = (None, None);
@@ -763,6 +859,7 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
     let mut frame_name: Option<String> = None;
     let mut verify = false;
     let mut denoise_radius = 0usize;
+    let mut denoise_stars = false;
     let mut regional = None;
     let mut blend = 1usize;
     let mut stabilize = false;
@@ -855,6 +952,12 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
             "--out" => {
                 render_only(a)?;
                 out = Some(PathBuf::from(value("--out")?));
+            }
+            "--also" => {
+                render_only(a)?;
+                let mut e = lapsewerk_studio::outputs::Extra::parse(value("--also")?)?;
+                e.out = plain_path(&e.out);
+                also.push(e);
             }
             "--size" => {
                 render_only(a)?;
@@ -1080,10 +1183,7 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
                     return Err(format!("--render-jobs {render_jobs} is outside 1 to 8"));
                 }
             }
-            "--overwrite" => {
-                render_only(a)?;
-                overwrite = true;
-            }
+            "--overwrite" => overwrite = true,
             "--brightness" => {
                 render_only(a)?;
                 let v = value("--brightness")?;
@@ -1235,6 +1335,52 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
                     .filter(|r| (0..=4).contains(r))
                     .ok_or("--denoise expects 0 to 4")?;
             }
+            "--denoise-stars" => {
+                render_only(a)?;
+                denoise_stars = true;
+            }
+            "--meteors" | "--meteor-list" | "--meteor-image" | "--meteor-pick" | "--meteor-base"
+            | "--meteor-still" => {
+                if render {
+                    return Err(format!("{a} belongs to `lapsewerk analyze`"));
+                }
+                let m = meteors.get_or_insert_default();
+                match a.as_str() {
+                    "--meteor-list" => m.list = Some(plain_path(Path::new(value(a)?))),
+                    "--meteor-image" => {
+                        let p = PathBuf::from(value(a)?);
+                        if !p
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"))
+                        {
+                            return Err("--meteor-image must end in .tif (the JPEG goes beside it)".into());
+                        }
+                        m.image = Some(plain_path(&p));
+                    }
+                    "--meteor-pick" => {
+                        let v = value(a)?;
+                        m.pick_all = v == "all";
+                        if !m.pick_all && v != "likely" {
+                            m.pick = v
+                                .split(',')
+                                .map(|n| n.trim().parse().ok().filter(|n| *n > 0))
+                                .collect::<Option<Vec<usize>>>()
+                                .ok_or("--meteor-pick expects likely, all or numbers of the list (2,5,7)")?;
+                        }
+                    }
+                    "--meteor-base" => {
+                        m.base = Some(
+                            value(a)?
+                                .parse()
+                                .ok()
+                                .filter(|n: &usize| *n > 0)
+                                .ok_or("--meteor-base expects a photo's number (from 1)")?,
+                        );
+                    }
+                    "--meteor-still" => m.still = true,
+                    _ => {}
+                }
+            }
             "--denoise-tolerance" => {
                 render_only(a)?;
                 tolerance = value("--denoise-tolerance")?
@@ -1247,6 +1393,9 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
             s if folder.is_none() => folder = Some(PathBuf::from(s)),
             s => return Err(format!("unexpected argument `{s}`")),
         }
+    }
+    if !render && overwrite && meteors.as_ref().is_none_or(|m: &MeteorArgs| m.image.is_none()) {
+        return Err("--overwrite belongs to `lapsewerk render` or `--meteor-image`".into());
     }
     let folder = folder.ok_or_else(|| {
         if list_camera_profiles {
@@ -1338,7 +1487,11 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
             }
         } else if frame_format != lapsewerk_video::frames::FrameFormat::Tiff {
             return Err("--frames goes with --sequence".into());
-        } else if resume {
+        } else if resume
+            && !also
+                .iter()
+                .any(|e| matches!(e.kind, Some(lapsewerk_studio::outputs::Kind::Frames(_))))
+        {
             return Err("--resume goes with --sequence (a movie cannot be continued)".into());
         } else if !out.extension().is_some_and(|e| e.eq_ignore_ascii_case("mov")) {
             return Err("--out must end in .mov (or use --sequence for a folder of TIFF frames)".into());
@@ -1359,6 +1512,30 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
             }
         }
         let rate = f64::from(fps.0) / f64::from(fps.1.max(1));
+        for e in &also {
+            use lapsewerk_studio::outputs::Kind;
+            let kind = e.kind.unwrap_or(if sequence {
+                Kind::Frames(frame_format)
+            } else {
+                Kind::Movie(codec)
+            });
+            let mov = e.out.extension().is_some_and(|x| x.eq_ignore_ascii_case("mov"));
+            match kind {
+                Kind::Movie(_) if !mov => {
+                    return Err(format!(
+                        "--also {}: a movie must end in .mov (codec=tiff, dpx or exr makes a folder of frames)",
+                        e.out.display()
+                    ));
+                }
+                Kind::Frames(_) if mov => {
+                    return Err(format!(
+                        "--also {}: frames go into a folder (codec=hevc or prores… makes a movie)",
+                        e.out.display()
+                    ));
+                }
+                _ => {}
+            }
+        }
         Some(RenderArgs {
             fade: lapsewerk_studio::film::Fade {
                 start: (fade_in * rate).round() as usize,
@@ -1410,6 +1587,7 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
                 radius: denoise_radius,
                 tolerance,
             }),
+            denoise_stars: denoise_stars && denoise_radius > 0,
             astro: lapsewerk_studio::stage::AstroParams {
                 light_pollution: light_pollution.and_then(|amount| {
                     Some((
@@ -1433,6 +1611,7 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
             overwrite,
             sequence,
             frame_format,
+            // (with frames among the --also outputs: they go on, a movie is made anew)
             resume,
             subpixel,
             sharpen,
@@ -1460,8 +1639,31 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
         camera_profile,
         list_camera_profiles,
         camera_look_asked: false,
+        meteors: meteors.map(|m| MeteorArgs { overwrite, ..m }),
         render,
+        also: also_to_make(also, resume && !overwrite),
+        auto: None,
     })
+}
+
+/// The outputs beside the first without the movies that are there already when stopped frames are gone on with
+/// (`resuming`): finished, each is kept as it is.
+fn also_to_make(
+    also: Vec<lapsewerk_studio::outputs::Extra>,
+    resuming: bool,
+) -> Vec<lapsewerk_studio::outputs::Extra> {
+    also.into_iter()
+        .filter(|e| {
+            let kept = resuming && e.is_movie() && e.out.exists();
+            if kept {
+                println!(
+                    "kept:          {} is there already and stays as it is (--overwrite instead of --resume makes everything anew)",
+                    e.out.display()
+                );
+            }
+            !kept
+        })
+        .collect()
 }
 
 /// Whether `--camera-profile`'s `given` value names a file (a path, or a `.dcp`/`.xmp` file
@@ -1663,7 +1865,7 @@ fn verify(args: &[String]) -> Result<(), String> {
         ))
     } else {
         Err(format!(
-            "{} file(s) differ from SHA256SUMS.txt: changed or missing frames are made again with render … --resume; pictures not in the list belong elsewhere (move them out)",
+            "{} file(s) differ from SHA256SUMS.txt: changed or missing frames are made again with render … --resume (movies made along with them stay as they are); pictures not in the list belong elsewhere (move them out)",
             bad.len()
         ))
     }
@@ -2131,6 +2333,69 @@ fn pause_words(ms: i64) -> String {
     }
 }
 
+/// Sets in `r` what fits the series (`c`) and was not given, and says it.
+fn choose_for(
+    r: &mut RenderArgs,
+    c: &lapsewerk_studio::auto::Choice,
+    auto: Auto,
+    edited: usize,
+) -> Vec<String> {
+    use lapsewerk_studio::auto::Light;
+    let mut said = vec![
+        match c.light {
+            Light::Day => "a series by day",
+            Light::Night => "night or dusk throughout",
+            Light::Changing => "a series between day and night",
+        }
+        .to_owned(),
+    ];
+    r.keep_light = r.keep_light.or(c.keep_light);
+    if let Some(k) = r.keep_light {
+        said.push(format!(
+            "{:.0} % of the change between day and night kept, so the night stays readable (--keep-light)",
+            k * 100.0
+        ));
+    }
+    if !auto.sharpen_given {
+        (r.sharpen, r.sharpen_night) = (c.sharpen, c.sharpen_night);
+    }
+    said.push(match (r.sharpen > 0.0, r.sharpen_night) {
+        (true, Some(n)) => format!("sharpened by {} by day, {n} by night (--sharpen)", r.sharpen),
+        (true, None) => format!("sharpened by {} (--sharpen)", r.sharpen),
+        (false, _) => "not sharpened, so stars and lights stay clean (--sharpen)".to_owned(),
+    });
+    if edited > 0 {
+        // An edited look says how bright, as in the app.
+        r.auto_brightness = false;
+        said.push(format!("{edited} keyframe(s) edited by hand: their look is used"));
+    }
+    said
+}
+
+/// What `auto` says of the frames made anew from those beside them (`all`: every one of the `odd` ones, as asked;
+/// else `some`) and of those that stand out and stay.
+fn replaced_words(all: bool, some: &[usize], odd: &[usize]) -> Vec<String> {
+    let mut replaced = some.to_vec();
+    if all {
+        replaced.extend(odd);
+    }
+    let left: Vec<usize> = odd.iter().copied().filter(|f| !replaced.contains(f)).collect();
+    let mut said = Vec::new();
+    if !replaced.is_empty() {
+        said.push(format!(
+            "frame(s) {} (from 1) made anew from the photos beside them (a flash?); the folder opened in the app can take that back in step 2",
+            lapsewerk_studio::frames_said(&replaced)
+        ));
+    }
+    if !left.is_empty() {
+        said.push(format!(
+            "frame(s) {} (from 1) stand out, but may be clouds or the sun: left as they are (--replace-outliers replaces them)",
+            lapsewerk_studio::frames_said(&left)
+        ));
+    }
+    said
+}
+
 /// Runs one series: its analysis, and its render when asked for, into `film` when it is one of several.
 fn run(args: &Args, film: Option<&mut film::FilmRun>) -> Result<(), String> {
     // What is checked for a series' own output is checked for the film as a whole ([`film::run`]).
@@ -2214,7 +2479,11 @@ fn run(args: &Args, film: Option<&mut film::FilmRun>) -> Result<(), String> {
     // Everything that can be checked without the frames is checked now, not after hours of measuring.
     // A destination outside the photo folder whose folder is not there (a delivery drive not
     // mounted): stopped, not made on the system disk in its place.
-    if let Some(r) = args.render.as_ref().filter(|_| alone) {
+    let outputs = args.outputs();
+    if alone {
+        lapsewerk_studio::outputs::check_apart(&outputs.iter().collect::<Vec<_>>())?;
+    }
+    for r in outputs.iter().filter(|_| alone) {
         let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
         let (out, folder) = (abs(&r.out), abs(&args.folder));
         let parent = out.parent().filter(|d| !d.as_os_str().is_empty());
@@ -2229,7 +2498,7 @@ fn run(args: &Args, film: Option<&mut film::FilmRun>) -> Result<(), String> {
         }
     }
     // Room for the export: a night's render that fills the disk at frame 1500 is found out now.
-    if let Some(r) = args.render.as_ref().filter(|_| args.space_check && alone) {
+    let room = |r: &RenderArgs| {
         let frames = files.len() as u64 * (r.tween as u64 + 1);
         let there = if r.sequence && r.resume {
             let stem = lapsewerk_video::frames::frame_stem(&r.out);
@@ -2238,21 +2507,32 @@ fn run(args: &Args, film: Option<&mut film::FilmRun>) -> Result<(), String> {
             0
         };
         let format = r.sequence.then_some(r.frame_format);
-        let needed = lapsewerk_video::space::estimate_bytes(&r.video, format, frames.saturating_sub(there));
-        lapsewerk_video::space::check(&r.out, needed)
-            .map_err(|e| format!("{}: {e} (--no-space-check renders anyway)", r.out.display()))?;
+        lapsewerk_video::space::estimate_bytes(&r.video, format, frames.saturating_sub(there))
+    };
+    if let Some(first) = outputs.first().filter(|_| args.space_check && alone) {
+        let needs: Vec<(&Path, u64)> = outputs.iter().map(|r| (r.out.as_path(), room(r))).collect();
+        lapsewerk_video::space::check_all(&needs).map_err(|e| {
+            format!(
+                "{}: {e} (--no-space-check renders anyway)",
+                if needs.len() > 1 {
+                    format!("{} outputs", needs.len())
+                } else {
+                    first.out.display().to_string()
+                }
+            )
+        })?;
     }
-    if let Some(r) = &args.render {
+    for r in &outputs {
         lapsewerk_studio::check_target(&files, &r.out, r.sequence)?;
     }
-    if let Some(r) = args.render.as_ref().filter(|r| r.sequence) {
+    for (k, r) in outputs.iter().enumerate().filter(|(_, r)| r.sequence) {
         lapsewerk_video::frames::preflight_named(
             &r.out,
             r.frame_format,
             r.overwrite,
             r.resume,
             matches!(r.video.transfer, lapsewerk_video::Transfer::Pq { .. }),
-            args.frame_name.as_deref(),
+            args.frame_name.as_deref().filter(|_| k == 0),
         )
         .and_then(|()| {
             if r.resume {
@@ -2272,13 +2552,12 @@ fn run(args: &Args, film: Option<&mut film::FilmRun>) -> Result<(), String> {
     }
     // Held from now on (measuring takes minutes before the first frame is written): a second
     // render into it is refused at once.
-    let _held = match args.render.as_ref().filter(|r| r.sequence) {
-        Some(r) => {
-            Some(lapsewerk_video::frames::reserve(&r.out).map_err(|e| format!("{}: {e}", r.out.display()))?)
-        }
-        None => None,
-    };
-    if let Some(r) = args.render.as_ref().filter(|r| !r.sequence && alone) {
+    let _held = outputs
+        .iter()
+        .filter(|r| r.sequence)
+        .map(|r| lapsewerk_video::frames::reserve(&r.out).map_err(|e| format!("{}: {e}", r.out.display())))
+        .collect::<Result<Vec<_>, _>>()?;
+    for r in outputs.iter().filter(|r| !r.sequence && alone) {
         lapsewerk_video::preflight(&r.out, r.video, r.overwrite).map_err(|e| e.to_string())?;
         for p in lapsewerk_video::stale_partials(&r.out) {
             eprintln!(
@@ -2318,6 +2597,10 @@ fn run(args: &Args, film: Option<&mut film::FilmRun>) -> Result<(), String> {
                 }
             );
         }
+    }
+    // `auto` renders what is there and writes nothing beside the photos but its video.
+    if args.auto.is_some() {
+        seq.leave_sidecars();
     }
     // Auto transition, as the app does it: keyframes made and never edited follow the edited ones.
     let followed = lapsewerk_studio::cache::follow_edited_in(&mut seq, &args.folder)?;
@@ -2504,11 +2787,19 @@ fn run(args: &Args, film: Option<&mut film::FilmRun>) -> Result<(), String> {
         q.missing.len(),
         q.missing.iter().map(|(i, m)| (*i, *m)).collect::<Vec<_>>()
     );
+    // What went wrong with the camera: looked for by `analyze` and `auto`, not once more by every `run`.
+    if args.render.is_none() || args.auto.is_some() {
+        let flaws = lapsewerk_studio::check::check_cached(&seq, &args.folder, 0, &console)?;
+        for line in lapsewerk_studio::check::words(&flaws) {
+            println!("{line}");
+        }
+    }
     let (scene_range, video_range) = a.light_ranges();
     // The app keeps 10 % of a large change of light by itself (unless two keyframes edited by hand
     // set the brightness already); say so, so both agree.
     if a.day_to_night()
         && args.render.as_ref().is_none_or(|r| r.keep_light.is_none())
+        && args.auto.is_none()
         && lapsewerk_studio::cache::edited_keyframes_in(&seq, &args.folder).len() < 2
     {
         // Which way: the scene's light at the end against the start.
@@ -2610,8 +2901,31 @@ fn run(args: &Args, film: Option<&mut film::FilmRun>) -> Result<(), String> {
         );
     }
 
+    if let Some(m) = &args.meteors {
+        meteors(m, &mut seq, &plan, &a, &files, args.jobs, &console)?;
+    }
+
     if let Some(r) = &args.render {
         let mut r = r.clone();
+        if let Some(auto) = args.auto.filter(|a| !a.own) {
+            let edited = lapsewerk_studio::cache::edited_keyframes_in(&seq, &args.folder).len();
+            let c = lapsewerk_studio::auto::choose(&seq, &a, edited);
+            for line in choose_for(&mut r, &c, auto, edited) {
+                println!("auto:          {line}");
+            }
+            if !r.replace_outliers {
+                r.repair
+                    .replace
+                    .extend(lapsewerk_studio::auto::replaced(&a, edited));
+                r.repair.replace.sort_unstable();
+                r.repair.replace.dedup();
+            }
+        }
+        if args.auto.is_some() {
+            for line in replaced_words(r.replace_outliers, &r.repair.replace, &q.outliers) {
+                println!("auto:          {line}");
+            }
+        }
         r.photos = lapsewerk_studio::photos_words(&files);
         // The base look is for a sequence nobody edited, as in the app: an edited keyframe's look
         // is what it says.
@@ -2685,15 +2999,173 @@ fn run(args: &Args, film: Option<&mut film::FilmRun>) -> Result<(), String> {
         match film {
             Some(film) => film.scene(&mut seq, &plan, &a, &c, &console)?,
             None => {
-                lapsewerk_studio::render(&mut seq, &plan, &a, &c, &console)?;
+                lapsewerk_studio::render_many(&mut seq, &plan, &a, &measure, &c, &args.also, &console)?;
             }
         }
         println!("total:         {:.1} s", started.elapsed().as_secs_f64());
+        if args.auto.is_some() {
+            println!(
+                "auto:          to change something, open the folder in the app; the photos, their keyframes, the project and earlier videos are as they were"
+            );
+        }
     } else if let Some(path) = &args.csv {
         write_csv(path, &seq, &a, None, None, &a.offsets())?;
         println!("csv:           {}", path.display());
     }
     Ok(())
+}
+
+/// `analyze --meteors`: the possible shooting stars listed, and the picture of them when asked for.
+fn meteors(
+    want: &MeteorArgs,
+    seq: &mut lapsewerk_develop::Sequence,
+    plan: &lapsewerk_develop::DevelopPlan,
+    a: &lapsewerk_studio::Analysis,
+    files: &[PathBuf],
+    jobs: usize,
+    console: &Console,
+) -> Result<(), String> {
+    use lapsewerk_core::meteor::Chance;
+    use lapsewerk_studio::meteors;
+    // Before the search takes minutes.
+    if let Some(p) = &want.image {
+        for p in [p.clone(), meteors::jpeg_beside(p)] {
+            lapsewerk_studio::check_target(files, &p, false)?;
+            if p.exists() && !want.overwrite {
+                return Err(format!(
+                    "{} exists already (--overwrite replaces it)",
+                    p.display()
+                ));
+            }
+        }
+    }
+    if let Some(b) = want.base.filter(|b| *b > seq.len()) {
+        return Err(format!("--meteor-base {b}: the series has {} photos", seq.len()));
+    }
+    let offsets = a.offsets();
+    let started = Instant::now();
+    let found = meteors::find(seq, plan, &offsets, jobs, console)?;
+    for line in meteor_words(&found, seq.len()) {
+        println!("{line}");
+    }
+    println!(
+        "time:          shooting stars {:.1} s ({:.0} ms/photo)",
+        started.elapsed().as_secs_f64(),
+        started.elapsed().as_secs_f64() * 1000.0 / seq.len().max(1) as f64
+    );
+    let names: Vec<PathBuf> = seq.frames().iter().map(|f| f.path.clone()).collect();
+    if let Some(dir) = &want.list {
+        let made = meteors::write_list(&found, &names, dir)?;
+        println!(
+            "list:          {}{}",
+            made.display(),
+            if made == *dir {
+                ""
+            } else {
+                " (a list lies in the folder named: kept)"
+            }
+        );
+    }
+    let Some(out) = &want.image else { return Ok(()) };
+    let mut chosen: Vec<usize> = Vec::new();
+    for n in &want.pick {
+        if *n > found.list.len() {
+            return Err(format!("--meteor-pick {n}: the list has {}", found.list.len()));
+        }
+        chosen.push(n - 1);
+    }
+    if want.pick.is_empty() {
+        chosen = (0..found.list.len())
+            .filter(|i| want.pick_all || found.list.get(*i).is_some_and(|m| m.rating() == Chance::Likely))
+            .collect();
+    }
+    if chosen.is_empty() {
+        println!(
+            "picture:       none made: no likely shooting star (--meteor-pick all or numbers of the list take others)"
+        );
+        return Ok(());
+    }
+    // The photo with the most of them near it in time: the middle one.
+    let base = want.base.map_or_else(
+        || {
+            chosen
+                .get(chosen.len() / 2)
+                .and_then(|i| found.list.get(*i))
+                .map_or(0, |m| m.frame)
+        },
+        |b| b - 1,
+    );
+    let done = meteors::composite(
+        seq,
+        plan,
+        &offsets,
+        &found,
+        &meteors::Composite {
+            chosen,
+            base,
+            follow: !want.still,
+            out: out.clone(),
+            overwrite: want.overwrite,
+        },
+        console,
+    )?;
+    println!("{}", composite_words(&done, base));
+    Ok(())
+}
+
+/// The list in words.
+fn meteor_words(found: &lapsewerk_studio::meteors::Found, n: usize) -> Vec<String> {
+    if found.no_sky {
+        return vec!["shooting stars: no sky was found in these photos: nothing looked for".into()];
+    }
+    if found.looked == 0 {
+        return vec!["shooting stars: the sky is not dark in any photo: nothing looked for".into()];
+    }
+    let mut lines = vec![format!(
+        "shooting stars: {} possible in {} of {n} photos looked through; something flying in {} photo(s); left out: {} trail(s) on the line of another, {} at the same place in several photos, {} in photos full of trails, {} too wide, unsteady or faint",
+        found.list.len(),
+        found.looked,
+        found.flying,
+        found.left_out.flying,
+        found.left_out.same_place,
+        found.left_out.crowd,
+        found.left_out.shape,
+    )];
+    for (i, m) in found.list.iter().enumerate() {
+        lines.push(format!(
+            "  {:>3}  photo {:>5}  {}  {}  ({:.0} px long)",
+            i + 1,
+            m.frame + 1,
+            m.clock().unwrap_or_else(|| "--:--:--".into()),
+            lapsewerk_studio::meteors::rating_word(m.rating()),
+            m.streak.length()
+        ));
+    }
+    lines
+}
+
+fn composite_words(done: &lapsewerk_studio::meteors::Placed, base: usize) -> String {
+    let mut s = format!(
+        "picture:       a composite of {} possible shooting star(s) from {} photo(s) on photo {}: {} and {}",
+        done.shown,
+        done.photos,
+        base + 1,
+        done.tiff.display(),
+        done.jpeg
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    );
+    if done.outside > 0 {
+        s += &format!("; {} not in its sky (behind the land or outside)", done.outside);
+    }
+    if done.lost > 0 {
+        s += &format!(
+            "; {} left out: the stars could not be followed to it (clouds)",
+            done.lost
+        );
+    }
+    s
 }
 
 /// Refuses a CSV path that would overwrite a frame, the movie or a file that is not a CSV.

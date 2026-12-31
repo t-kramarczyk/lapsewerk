@@ -12,9 +12,11 @@
 #![recursion_limit = "256"]
 
 mod app;
+mod auto_ui;
 mod curve;
 mod help;
 mod masks_ui;
+mod meteors_ui;
 mod pages;
 mod preview;
 mod queue;
@@ -98,6 +100,8 @@ struct Snapshot {
     advanced: bool,
     queue: bool,
     film: bool,
+    meteors: bool,
+    auto: bool,
     mode: Option<app::PreviewMode>,
 }
 
@@ -139,6 +143,8 @@ fn parse(args: &[String]) -> Result<Option<Snapshot>, String> {
         advanced: args.iter().any(|a| a == "--advanced"),
         queue: args.iter().any(|a| a == "--queue"),
         film: args.iter().any(|a| a == "--film"),
+        meteors: args.iter().any(|a| a == "--meteors"),
+        auto: args.iter().any(|a| a == "--auto"),
         mode: value("--mode").and_then(|m| match m.as_str() {
             "compare" => Some(app::PreviewMode::Compare),
             "frames" => Some(app::PreviewMode::Frames),
@@ -153,7 +159,7 @@ const USAGE: &str = "usage:
   lapsewerk-app --snapshot OUT.png [--size 1440x900] [--open FOLDER] [--step N] [--lang de|en] [--after S]
                 [--mode play|compare|frames] [--export] [--verify] [--measure] [--proof] [--copy]
                 [--brush] [--demo-edit]
-                [--with-help] [--advanced] [--queue] [--film]
+                [--with-help] [--advanced] [--queue] [--film] [--meteors] [--auto]
                                 a picture of the app without a screen (for docs and tests);
                                 --export (with --step 6) really exports, as the button does: the
                                 project's format and target (a 4K movie takes minutes and room)
@@ -217,8 +223,14 @@ fn main() -> ExitCode {
                 app.open_advanced = s.advanced;
                 app.autopilot_queue = s.queue;
                 app.autopilot_film = s.film;
+                app.autopilot_meteors = s.meteors;
                 app.autopilot_mode = s.mode;
-                app.open_folder(f);
+                if s.auto {
+                    app.autopilot = Some(1);
+                    app.auto_folder(f);
+                } else {
+                    app.open_folder(f);
+                }
             }
             app
         }) {

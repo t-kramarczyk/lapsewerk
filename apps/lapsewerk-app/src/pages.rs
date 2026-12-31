@@ -69,6 +69,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 _ => export(app, ui),
             }
         });
+    crate::meteors_ui::dialog(app, ui.ctx());
     keys(app, ui.ctx());
 }
 
@@ -276,6 +277,16 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
             {
                 app.next();
             }
+            // A series nothing is set for yet: all the steps in one go.
+            if step == 1
+                && app.project.as_ref().is_some_and(|p| p.reached <= 1)
+                && ui
+                    .add_enabled(can_next, theme::secondary(t.auto_button))
+                    .on_hover_text(t.auto_button_tip)
+                    .clicked()
+            {
+                app.auto_video();
+            }
             // The last step's own button here too, where "Next" is in the others: in a laptop
             // window the page's button is below the fold.
             if step == STEPS
@@ -342,7 +353,7 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
                             p.resume_next = true;
                         }
                         app.start_export(false);
-                    } else if p.target().exists() {
+                    } else if p.target_exists() {
                         if let Some(p) = &mut app.project {
                             p.ask_overwrite = true;
                         }
@@ -428,7 +439,9 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
                     // Done, said where it is seen in any window, for as long as the step is open;
                     // with the delivery check's result once checked (on the page it was below the
                     // fold of a laptop window).
-                    let mut done = if p.sequence {
+                    let mut done = if !p.also.is_empty() {
+                        t.export_done_all
+                    } else if p.sequence {
                         t.export_done_frames
                     } else {
                         t.export_done
@@ -1042,7 +1055,7 @@ fn series_hints(app: &mut App, ui: &mut egui::Ui, beside_raws: usize) {
 
 /// A folder of several series: each with a picture, when it was taken and how many photos it has, one
 /// to be taken; and the single photos that are in none.
-fn choose_series(app: &mut App, ui: &mut egui::Ui) {
+pub fn choose_series(app: &mut App, ui: &mut egui::Ui) {
     let t = app.lang.t();
     let lang = app.lang;
     let Some(p) = &app.project else { return };
@@ -1444,8 +1457,27 @@ fn hints(app: &mut App, ui: &mut egui::Ui) {
                 }
             });
         }
+        for (kind, of) in lapsewerk_studio::check::by_kind(&p.flaws) {
+            use lapsewerk_core::check::FlawKind;
+            let text = match kind {
+                FlawKind::Fogged => t.flaw_fogged.to_owned(),
+                FlawKind::Focus => t.flaw_focus.to_owned(),
+                FlawKind::Knocked => t.flaw_knocked.to_owned(),
+                FlawKind::Blurred => with_n(
+                    t.flaw_blurred,
+                    of.iter().map(|f| f.to + 1 - f.from).sum::<usize>(),
+                ),
+            };
+            ui.horizontal_wrapped(|ui| {
+                warn(ui, text);
+                buttons(ui, of.iter().map(|f| f.from).collect());
+            });
+        }
+        if !p.flaws.is_empty() {
+            ui.label(theme::small(t.flaw_tip));
+        }
         if q.outliers.is_empty() && q.clipped.is_empty() && q.missing.is_empty() {
-            if no_exif || shapes.is_some() || skipped || dust.is_some() {
+            if !p.flaws.is_empty() || no_exif || shapes.is_some() || skipped || dust.is_some() {
                 return;
             }
             ui.label(RichText::new(format!("✓  {}", t.no_hints)).color(theme::GOOD));
@@ -2578,6 +2610,9 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
     let disc_held = if p.finish.hold_disc { p.disc_held() } else { None };
     let skip = p.skip;
     let mut leave_out = None;
+    // Shooting stars: offered for a night (or a series with one), and once looked for.
+    let meteors_night = night || p.night || p.night_through || p.meteors.is_some();
+    let mut meteor_click = None;
     let mut lens_vignette_to = None;
     let mut wb_smooth_to = None;
     // Whether the white balance smoothing acts on this series (the camera's white jumps).
@@ -3020,6 +3055,7 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
                             });
                         ui.add_space(6.0);
                     }
+                    group(ui, t.group_steady);
                     option(ui, t.stabilize, t.stabilize_detail, &mut f.stabilize, |ui, _| {
                         ui.checkbox(&mut f.subpixel, t.subpixel)
                             .on_hover_text(t.subpixel_tip);
@@ -3039,6 +3075,16 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
                         );
                     }
                     option(ui, t.dust, t.dust_detail, &mut f.dust, |_, _| {});
+                    option(ui, t.denoise, t.denoise_detail, &mut f.denoise, |ui, _| {
+                        ui.checkbox(&mut f.denoise_stars, t.denoise_stars)
+                            .on_hover_text(t.denoise_stars_tip);
+                        ui.label(theme::small(if f.denoise_stars {
+                            t.denoise_stars_on
+                        } else {
+                            t.denoise_stars_off
+                        }));
+                    });
+                    group(ui, t.group_motion);
                     option(
                         ui,
                         t.smooth_motion,
@@ -3073,7 +3119,7 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
                     if !fading {
                         (f.fade_in, f.fade_out) = (0.0, 0.0);
                     }
-                    option(ui, t.denoise, t.denoise_detail, &mut f.denoise, |_, _| {});
+                    group(ui, t.group_night);
                     option(
                         ui,
                         t.light_trails,
@@ -3092,6 +3138,10 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
                     option(ui, t.birds, t.birds_detail, &mut f.remove_birds, |ui, _| {
                         ui.label(theme::small(t.birds_only_sky));
                     });
+                    if meteors_night {
+                        meteor_click =
+                            crate::meteors_ui::card(t, p.meteors.as_ref(), !busy && p.analysis.is_some(), ui);
+                    }
                     let mut night = f.light_pollution || f.reduce_stars.is_some() || f.trails.is_some();
                     option(ui, t.night_sky, t.night_sky_detail, &mut night, |ui, on| {
                         if !on {
@@ -3235,6 +3285,15 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
     if let Some(path) = camera_profile_to {
         app.set_camera_profile(path);
     }
+    match meteor_click {
+        Some(crate::meteors_ui::Click::Search) => app.start_meteors(),
+        Some(crate::meteors_ui::Click::List) => {
+            if let Some(m) = app.project.as_mut().and_then(|p| p.meteors.as_mut()) {
+                m.open = true;
+            }
+        }
+        None => {}
+    }
 }
 
 /// Framing and camera move: the kind of move, how far, where, and a picture with the view at the
@@ -3354,6 +3413,13 @@ fn camera(
             });
         });
     });
+    ui.add_space(4.0);
+}
+
+/// The heading over a group of option cards.
+fn group(ui: &mut egui::Ui, name: &str) {
+    ui.add_space(8.0);
+    ui.label(RichText::new(name).strong().color(theme::MUTED).size(13.0));
     ui.add_space(4.0);
 }
 
@@ -3915,6 +3981,159 @@ fn label_tag(ui: &egui::Ui, at: Pos2, text: &str) {
 // ---------------------------------------------------------------------------------------------
 // Step 6: export
 
+/// Further formats made in the same go: each with its shape, size, file and the part of the photo it
+/// shows, seen in a small picture.
+fn also_formats(
+    ui: &mut egui::Ui,
+    t: &Texts,
+    p: &mut crate::app::ProjectState,
+    previews: &mut crate::preview::Previews,
+    exporting: bool,
+) {
+    use crate::app::{ALSO_KINDS, ALSO_MOST, SHAPES};
+    let before = p.also.clone();
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width().min(756.0));
+        ui.add_enabled_ui(!exporting, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(560.0);
+                    ui.label(RichText::new(t.also_title).strong());
+                    ui.label(theme::small(t.also_detail));
+                });
+                if p.also.len() < ALSO_MOST && ui.add(theme::secondary(t.also_add)).clicked() {
+                    p.also.push(p.next_also());
+                }
+            });
+            if p.also.is_empty() {
+                return;
+            }
+            // The picture under the cursor, whole, to place each crop in.
+            let offset = p.offsets().get(p.cursor).copied().unwrap_or(0.0);
+            let key = Key {
+                frame: p.cursor,
+                kind: Kind::Video(p.video_version),
+                edge: SMALL,
+            };
+            let tex = previews.get_or_near(key, offset, None);
+            let moves = p.camera.framing().is_some() && !p.finish.hold_disc;
+            let mut gone = None;
+            for (k, f) in p.also.iter_mut().enumerate() {
+                ui.add_space(8.0);
+                ui.push_id(("also", k), |ui| {
+                    ui.horizontal(|ui| {
+                        let (w, h) = f.size();
+                        let (rect, r) =
+                            ui.allocate_exact_size(Vec2::new(120.0, 80.0), Sense::click_and_drag());
+                        let shown = draw_picture(ui, rect, tex.as_ref(), false);
+                        // The free way: along the side that is cut.
+                        let photo = f64::from(shown.width() / shown.height().max(1.0));
+                        let aspect = w as f64 / h.max(1) as f64;
+                        let wide = photo > aspect;
+                        if tex.is_some() && !moves {
+                            let part = if wide {
+                                Vec2::new(shown.height() * aspect as f32, shown.height())
+                            } else {
+                                Vec2::new(shown.width(), shown.width() / aspect as f32)
+                            };
+                            if let Some(at) = r.interact_pointer_pos().filter(|_| r.dragged() || r.clicked())
+                            {
+                                let room = shown.size() - part;
+                                let rel = at - shown.min - part / 2.0;
+                                if wide && room.x > 0.5 {
+                                    f.x = (rel.x / room.x).clamp(0.0, 1.0);
+                                } else if !wide && room.y > 0.5 {
+                                    f.y = (rel.y / room.y).clamp(0.0, 1.0);
+                                }
+                            }
+                            let room = shown.size() - part;
+                            let view =
+                                Rect::from_min_size(shown.min + Vec2::new(room.x * f.x, room.y * f.y), part);
+                            let dark = Color32::from_black_alpha(150);
+                            let (one, two) = if wide {
+                                (
+                                    Rect::from_min_max(shown.min, Pos2::new(view.left(), shown.bottom())),
+                                    Rect::from_min_max(Pos2::new(view.right(), shown.top()), shown.max),
+                                )
+                            } else {
+                                (
+                                    Rect::from_min_max(shown.min, Pos2::new(shown.right(), view.top())),
+                                    Rect::from_min_max(Pos2::new(shown.left(), view.bottom()), shown.max),
+                                )
+                            };
+                            let painter = ui.painter_at(rect);
+                            painter.rect_filled(one, CornerRadius::ZERO, dark);
+                            painter.rect_filled(two, CornerRadius::ZERO, dark);
+                            painter.rect_stroke(
+                                view,
+                                CornerRadius::ZERO,
+                                Stroke::new(1.5, theme::ACCENT),
+                                egui::StrokeKind::Inside,
+                            );
+                            r.on_hover_text(t.also_drag);
+                        }
+                        ui.add_space(8.0);
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                for (i, name) in t.also_shapes.iter().enumerate().take(SHAPES.len()) {
+                                    ui.selectable_value(&mut f.shape, i, *name);
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut f.large, false, "Full HD");
+                                ui.selectable_value(&mut f.large, true, "4K");
+                                ui.label(theme::small(format!("{} × {}", f.size().0, f.size().1)));
+                                ui.add_space(8.0);
+                                egui::ComboBox::from_id_salt("kind")
+                                    .selected_text(also_kind_label(f.kind))
+                                    .show_ui(ui, |ui| {
+                                        for kind in ALSO_KINDS {
+                                            ui.selectable_value(&mut f.kind, kind, also_kind_label(kind));
+                                        }
+                                    });
+                                if ui.small_button(t.also_remove).clicked() {
+                                    gone = Some(k);
+                                }
+                            });
+                            if moves {
+                                ui.label(theme::small(t.also_moves));
+                            } else {
+                                ui.horizontal(|ui| {
+                                    ui.label(theme::small(if wide { t.also_across } else { t.also_down }));
+                                    ui.spacing_mut().slider_width = 200.0;
+                                    let place = if wide { &mut f.x } else { &mut f.y };
+                                    ui.add(egui::Slider::new(place, 0.0..=1.0).show_value(false));
+                                });
+                            }
+                        });
+                    });
+                });
+            }
+            if let Some(k) = gone {
+                p.also.remove(k);
+            }
+        });
+    });
+    // Another set of files: the export made before is not this one.
+    if p.also != before {
+        p.exported = None;
+        p.ask_overwrite = false;
+        p.space_refused = false;
+    }
+}
+
+/// What a further format is written as.
+fn also_kind_label(k: lapsewerk_studio::outputs::Kind) -> &'static str {
+    use lapsewerk_studio::outputs::Kind as Output;
+    use lapsewerk_video::frames::FrameFormat;
+    match k {
+        Output::Movie(c) => codec_label(c),
+        Output::Frames(FrameFormat::Tiff) => "TIFF 16 Bit",
+        Output::Frames(FrameFormat::Dpx) => "DPX 10 Bit",
+        Output::Frames(FrameFormat::Exr) => "OpenEXR",
+    }
+}
+
 fn export(app: &mut App, ui: &mut egui::Ui) {
     let t = app.lang.t();
     let lang = app.lang;
@@ -4126,6 +4345,8 @@ fn export(app: &mut App, ui: &mut egui::Ui) {
                     );
                 }
             }
+            also_formats(ui, t, p, &mut app.previews, exporting);
+            ui.add_space(6.0);
             egui::CollapsingHeader::new(RichText::new(t.advanced).strong())
                 .default_open(advanced)
                 .show(ui, |ui| {
@@ -4385,6 +4606,14 @@ fn export(app: &mut App, ui: &mut egui::Ui) {
                             name
                         };
                         ui.label(RichText::new(name).strong().size(16.0));
+                        for e in p.also_outputs() {
+                            let name = e
+                                .out
+                                .file_name()
+                                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                            let (w, h) = e.size.unwrap_or_default();
+                            ui.label(theme::small(format!("+ {name}  ({w} × {h})")));
+                        }
                         ui.label(theme::small(
                             p.out
                                 .parent()
@@ -4641,6 +4870,8 @@ fn export(app: &mut App, ui: &mut egui::Ui) {
                     ui.label(
                         RichText::new(if hurt {
                             t.export_done_damaged
+                        } else if !p.also.is_empty() {
+                            t.export_done_all
                         } else if frames {
                             t.export_done_frames
                         } else {
@@ -4651,6 +4882,9 @@ fn export(app: &mut App, ui: &mut egui::Ui) {
                         .strong(),
                     );
                     ui.label(theme::muted(done.display().to_string()));
+                    for e in p.also_outputs().iter().filter(|e| e.out.exists()) {
+                        ui.label(theme::muted(e.out.display().to_string()));
+                    }
                     if let Some(clip) = &p.colour_clip {
                         ui.label(
                             RichText::new(
@@ -4789,7 +5023,7 @@ fn export(app: &mut App, ui: &mut egui::Ui) {
                     }
                 });
             } else {
-                let exists = p.target().exists();
+                let exists = p.target_exists();
                 if queued {
                     // The queue's, or another render's (a terminal, another computer).
                     match p

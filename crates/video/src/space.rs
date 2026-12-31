@@ -70,6 +70,40 @@ pub fn check(path: &Path, needed: u64) -> Result<(), SpaceShort> {
     }
 }
 
+/// [`check`] for several exports made at once: those going to one disk need room there together.
+///
+/// # Errors
+/// As [`check`], for the first disk that is too full.
+pub fn check_all(needs: &[(&Path, u64)]) -> Result<(), SpaceShort> {
+    let disks: Vec<Option<u64>> = needs.iter().map(|(p, _)| disk(p)).collect();
+    for (k, (path, _)) in needs.iter().enumerate() {
+        let here = disks.get(k);
+        let together = needs
+            .iter()
+            .zip(&disks)
+            .filter(|(_, d)| Some(*d) == here)
+            .fold(0u64, |sum, ((_, n), _)| sum.saturating_add(*n));
+        check(path, together)?;
+    }
+    Ok(())
+}
+
+/// The disk `path` goes to (`None` where that cannot be told: taken as one).
+fn disk(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        path.ancestors()
+            .find_map(|d| std::fs::metadata(d).ok())
+            .map(|m| m.dev())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// Not enough room for an export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpaceShort {
@@ -118,6 +152,15 @@ mod tests {
             timecode: None,
             drop_frame: false,
         }
+    }
+
+    #[test]
+    fn exports_to_one_disk_need_room_together() {
+        let dir = std::env::temp_dir();
+        let free = free_bytes(&dir).unwrap();
+        let (a, b) = (dir.join("a.mov"), dir.join("b.mov"));
+        assert!(check_all(&[(a.as_path(), free / 10), (b.as_path(), free / 10)]).is_ok());
+        assert!(check_all(&[(a.as_path(), free / 10 * 7), (b.as_path(), free / 10 * 7)]).is_err());
     }
 
     #[test]

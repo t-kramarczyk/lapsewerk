@@ -156,6 +156,17 @@ fn photos_text(seq: &Sequence, opts: &MeasureSettings) -> String {
     text
 }
 
+/// The photos and this build, as a fingerprint: what the looking over of a series depends on
+/// ([`crate::check`]), whatever its keyframes.
+pub(crate) fn photos_key(seq: &Sequence) -> String {
+    let mut text = build_print().to_owned();
+    for p in photo_prints(seq) {
+        text.push(' ');
+        text.push_str(&p);
+    }
+    lapsewerk_video::frames::fingerprint(&text)
+}
+
 /// The version and the measuring settings an analysis was made with.
 fn setup_text(opts: &MeasureSettings, seq: &Sequence) -> String {
     format!(
@@ -752,7 +763,9 @@ pub fn follow_edited(
     for (f, stored) in untouched.iter_mut() {
         *stored = sidecar_print(seq, *f);
     }
-    mark_untouched(seq, untouched);
+    if !seq.sidecars_left() {
+        mark_untouched(seq, untouched);
+    }
     Ok(Some(edited))
 }
 
@@ -840,6 +853,9 @@ pub fn untouched_kept_in(seq: &Sequence, folder: &Path) -> Vec<usize> {
 /// As [`follow_edited`], or when the project file can't be written.
 pub fn follow_edited_in(seq: &mut Sequence, folder: &Path) -> Result<Vec<usize>, String> {
     use lapsewerk_develop::project::Project;
+    if seq.sidecars_left() {
+        return follow_here(seq, folder);
+    }
     let Ok(Some(mut project)) = Project::load(folder) else {
         // No project file (photos and XMP passed on): the keyframes marked automatic in their
         // sidecars follow the edited ones all the same.
@@ -894,6 +910,32 @@ pub fn follow_edited_in(seq: &mut Sequence, folder: &Path) -> Result<Vec<usize>,
     } else {
         Vec::new()
     })
+}
+
+/// [`follow_edited_in`] with the files left as they are ([`Sequence::leave_sidecars`]): the frames that
+/// develop otherwise now.
+fn follow_here(seq: &mut Sequence, folder: &Path) -> Result<Vec<usize>, String> {
+    use lapsewerk_develop::project::Project;
+    let app = Project::load(folder).ok().flatten().and_then(|p| p.app);
+    let mut untouched = app.as_ref().map(untouched_in).unwrap_or_default();
+    let seen = app
+        .as_ref()
+        .and_then(|a| a.get("editedSeen"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let text = |seq: &Sequence, f: usize| seq.settings(f).map(|d| format!("{d:?}")).unwrap_or_default();
+    let before: Vec<(usize, String)> = seq
+        .keyframe_frames()
+        .into_iter()
+        .map(|f| (f, text(seq, f)))
+        .collect();
+    let light = kept_scene(folder, seq.len());
+    follow_edited(seq, &mut untouched, seen, light.as_deref())?;
+    Ok(before
+        .iter()
+        .filter(|(f, b)| !same_numbers(&text(seq, *f), b))
+        .map(|(f, _)| *f)
+        .collect())
 }
 
 /// Two settings written out alike, their numbers alike to 1e-9 (interpolation leaves 1e-14 behind).
@@ -1416,6 +1458,31 @@ mod tests {
         seq.save_keyframe(4, night).unwrap();
         assert!(follow_edited_in(&mut seq, &dir).unwrap().is_empty());
         assert!((seq.settings(2).unwrap().light.exposure - 0.7).abs() < 1e-9);
+        // The files left as they are: the middle follows in the sequence alone, and once.
+        {
+            note_untouched(&seq, &[2], &dir).unwrap();
+            let files = || -> Vec<Vec<u8>> {
+                let mut all: Vec<_> = std::fs::read_dir(&dir)
+                    .unwrap()
+                    .map(|e| e.unwrap().path())
+                    .collect();
+                all.sort();
+                all.iter().map(|p| std::fs::read(p).unwrap()).collect()
+            };
+            let before = files();
+            let mut here = Sequence::open(&paths).unwrap();
+            here.leave_sidecars();
+            assert_eq!(follow_edited_in(&mut here, &dir).unwrap(), [2]);
+            assert!(follow_edited_in(&mut here, &dir).unwrap().is_empty());
+            let middle = here.settings(2).unwrap().light.exposure;
+            assert!((middle + 1.0).abs() < 0.2, "{middle}");
+            assert_eq!(files(), before);
+            seq.save_keyframe(2, seq.settings(2).unwrap()).unwrap();
+            let mut mine = seq.settings(2).unwrap();
+            mine.light.exposure = 0.6;
+            seq.save_keyframe(2, mine).unwrap();
+            assert!(follow_edited_in(&mut seq, &dir).unwrap().is_empty());
+        }
         let app = lapsewerk_develop::project::Project::load(&dir)
             .unwrap()
             .unwrap()
