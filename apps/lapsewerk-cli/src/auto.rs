@@ -58,6 +58,8 @@ pub fn run(rest: &[String]) -> Result<(), String> {
     parsed.auto = Some(super::Auto {
         own,
         sharpen_given: has("--sharpen"),
+        dust_given: ["--dust", "--clear-dust", "--no-dust"].into_iter().any(has),
+        lively_given: ["--lively", "--no-lively"].into_iter().any(has),
     });
     super::camera_profile_chosen(parsed)?.map_or(Ok(()), |a| super::run(&a, None))
 }

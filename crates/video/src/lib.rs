@@ -17,8 +17,11 @@ pub use frames::FrameWriter;
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Video codecs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -380,6 +383,197 @@ fn helper_missing() -> String {
 struct Running {
     child: Mutex<Option<Child>>,
     partial: PathBuf,
+    /// Asked to stop from outside ([`abort_all`], [`Stopper`]): nothing waits for the helper any more.
+    stopped: AtomicBool,
+}
+
+/// Stops a movie from another thread, however long its helper takes over a frame or the end.
+#[derive(Clone)]
+pub struct Stopper(Arc<Running>);
+
+impl Stopper {
+    /// The call now waiting for the helper returns with an error, as does every later one.
+    pub fn stop(&self) {
+        self.0.stopped.store(true, Ordering::Relaxed);
+    }
+}
+
+/// How often a wait looks again.
+const TICK: Duration = Duration::from_millis(10);
+
+/// How long a helper may show no sign of life ([`Life`]) while Lapsewerk waits for it. Its work on one frame
+/// takes well under a second, the end of a long movie some seconds.
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 600 });
+
+/// How long a helper may take to be gone once it is killed. Longer only when it hangs inside the system.
+const KILLED: Duration = Duration::from_secs(5);
+
+/// Waits up to `limit` for `child` to end.
+fn ended_within(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) => return Some(s),
+            Ok(None) if started.elapsed() < limit => std::thread::sleep(TICK),
+            _ => return None,
+        }
+    }
+}
+
+/// Kills `child` and waits a bounded time for its end; one that hangs in the system is left to a thread of
+/// its own.
+fn kill(mut child: Child) -> Option<ExitStatus> {
+    let _ = child.kill();
+    let status = ended_within(&mut child, KILLED);
+    if status.is_none() {
+        let _ = std::thread::Builder::new().spawn(move || child.wait());
+    }
+    status
+}
+
+/// What the helper says, read on a thread of its own: reading to the end here could wait for ever, as
+/// another process may hold the other end of the pipe open, and a helper that says much must not wait
+/// for a reader.
+#[derive(Default)]
+struct Said {
+    text: Mutex<Vec<u8>>,
+    ended: AtomicBool,
+}
+
+impl Said {
+    /// More than this is read but not kept.
+    const MOST: usize = 16 * 1024;
+
+    fn listen(mut from: impl Read + Send + 'static) -> Arc<Self> {
+        let said = Arc::new(Self::default());
+        let to = said.clone();
+        let _ = std::thread::Builder::new().spawn(move || {
+            let mut part = [0u8; 1024];
+            while let Ok(n) = from.read(&mut part) {
+                if n == 0 {
+                    break;
+                }
+                let mut text = lock(&to.text);
+                let room = Self::MOST.saturating_sub(text.len());
+                text.extend(part.iter().take(n.min(room)));
+            }
+            to.ended.store(true, Ordering::Release);
+        });
+        said
+    }
+
+    /// All of it, once the helper has ended (what is still in the pipe is there at once).
+    fn all(&self) -> String {
+        let started = Instant::now();
+        while !self.ended.load(Ordering::Acquire) && started.elapsed() < Duration::from_millis(500) {
+            std::thread::sleep(TICK);
+        }
+        String::from_utf8_lossy(&lock(&self.text)).into_owned()
+    }
+}
+
+/// The way to the helper's input: written on a thread of its own, so a helper that no longer reads can be
+/// given up.
+struct Feed {
+    to: Sender<Vec<u8>>,
+    back: Receiver<Option<Vec<u8>>>,
+}
+
+/// Why a message did not get through.
+enum Unsent {
+    /// The helper ended or was stopped.
+    Gone,
+    /// It has not taken it for [`PATIENCE`].
+    Hangs,
+}
+
+impl Feed {
+    fn open(mut stdin: ChildStdin) -> std::io::Result<Self> {
+        let (to, messages) = channel::<Vec<u8>>();
+        let (done, back) = channel();
+        std::thread::Builder::new().spawn(move || {
+            for m in messages {
+                let sent = stdin.write_all(&m).and_then(|()| stdin.flush()).is_ok();
+                if done.send(sent.then_some(m)).is_err() || !sent {
+                    break;
+                }
+            }
+        })?;
+        Ok(Self { to, back })
+    }
+
+    /// Sends `message` and gives it back once the helper has taken it.
+    fn send(&self, message: Vec<u8>, running: &Running, patience: Duration) -> Result<Vec<u8>, Unsent> {
+        self.to.send(message).map_err(|_| Unsent::Gone)?;
+        let mut waited = Duration::ZERO;
+        while !running.stopped.load(Ordering::Relaxed) {
+            match self.back.recv_timeout(TICK) {
+                Ok(Some(m)) => return Ok(m),
+                Ok(None) | Err(RecvTimeoutError::Disconnected) => return Err(Unsent::Gone),
+                // (Counted in ticks: a program paused by the system did not wait.)
+                Err(RecvTimeoutError::Timeout) => waited += TICK,
+            }
+            if waited >= patience {
+                return Err(Unsent::Hangs);
+            }
+        }
+        Err(Unsent::Gone)
+    }
+}
+
+/// Whether a helper finishing its movie still works: the movie grows or changes, or the helper computes.
+struct Life {
+    seen: (Option<(u64, SystemTime)>, String),
+    idle: Duration,
+    looked: Duration,
+}
+
+impl Life {
+    const LOOK: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+
+    fn of(pid: u32, movie: &Path) -> (Option<(u64, SystemTime)>, String) {
+        let file = std::fs::metadata(movie)
+            .ok()
+            .and_then(|m| Some((m.len(), m.modified().ok()?)));
+        let time = Command::new("ps")
+            .args(["-o", "time=", "-p", &pid.to_string()])
+            .stderr(Stdio::null())
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap_or_default();
+        (file, time)
+    }
+
+    fn new(pid: u32, movie: &Path) -> Self {
+        Self {
+            seen: Self::of(pid, movie),
+            idle: Duration::ZERO,
+            looked: Duration::ZERO,
+        }
+    }
+
+    /// After another [`TICK`]: for how long there has been no sign.
+    fn tick(&mut self, pid: u32, movie: &Path) -> Duration {
+        self.idle += TICK;
+        self.looked += TICK;
+        if self.looked >= Self::LOOK {
+            self.looked = Duration::ZERO;
+            let now = Self::of(pid, movie);
+            if now != self.seen {
+                self.seen = now;
+                self.idle = Duration::ZERO;
+            }
+        }
+        self.idle
+    }
+}
+
+/// What is said of a helper given up.
+fn hangs(patience: Duration) -> String {
+    format!(
+        "the video helper has not answered for {} minute(s) and was stopped; the unfinished movie is deleted. Try again; if it happens once more, restart the Mac (the system's video encoder hangs), or write frames (--sequence)",
+        patience.as_secs().div_ceil(60)
+    )
 }
 
 /// Every movie being written in this process.
@@ -399,9 +593,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub fn abort_all() -> usize {
     let running: Vec<Arc<Running>> = std::mem::take(&mut *lock(&RUNNING));
     for r in &running {
-        if let Some(mut child) = lock(&r.child).take() {
+        r.stopped.store(true, Ordering::Relaxed);
+        if let Some(child) = lock(&r.child).as_mut() {
             let _ = child.kill();
-            let _ = child.wait();
+        }
+    }
+    for r in &running {
+        // (Taken out first: nothing else waits while this one does.)
+        let child = lock(&r.child).take();
+        if let Some(child) = child {
+            kill(child);
         }
         let _ = std::fs::remove_file(&r.partial);
     }
@@ -770,7 +971,11 @@ pub fn patch_timecode_length(path: &Path, frames: u64, frame_units: u64) -> std:
 /// Dropped unfinished, it stops the encoder and deletes the partial file.
 pub struct Encoder {
     running: Arc<Running>,
-    stdin: Option<ChildStdin>,
+    /// `None` once the input is closed.
+    feed: Option<Feed>,
+    said: Arc<Said>,
+    /// [`PATIENCE`] (shorter in tests).
+    patience: Duration,
     partial: PathBuf,
     target: PathBuf,
     /// Replace an existing target (else never, not even one that appears during the render).
@@ -850,15 +1055,19 @@ impl Encoder {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| Error::Helper(e.to_string()))?;
-        let stdin = child.stdin.take();
+        let said = child.stderr.take().map(Said::listen).unwrap_or_default();
+        let feed = child.stdin.take().map(Feed::open).transpose();
         let running = Arc::new(Running {
             child: Mutex::new(Some(child)),
             partial: partial.clone(),
+            stopped: AtomicBool::new(false),
         });
         lock(&RUNNING).push(running.clone());
-        Ok(Self {
+        let mut encoder = Self {
             running,
-            stdin,
+            feed: None,
+            said,
+            patience: PATIENCE,
             partial,
             target: target.to_path_buf(),
             overwrite,
@@ -870,7 +1079,16 @@ impl Encoder {
                 Transfer::Pq { peak } => Some(lapsewerk_core::hdr::LightMeter::new(peak)),
                 _ => None,
             },
-        })
+        };
+        // (Without it the helper is stopped again as the encoder is dropped.)
+        encoder.feed = feed.map_err(|e| Error::Helper(e.to_string()))?;
+        Ok(encoder)
+    }
+
+    /// Stops this movie from another thread.
+    #[must_use]
+    pub fn stopper(&self) -> Stopper {
+        Stopper(self.running.clone())
     }
 
     /// Settings the movie is written with.
@@ -938,16 +1156,25 @@ impl Encoder {
                 self.buffer.extend_from_slice(&b.to_be_bytes());
             }
         }
-        let Some(stdin) = self.stdin.as_mut() else {
-            return Err(Error::Encoder("already finished".into()));
-        };
-        if stdin.write_all(&self.buffer).is_err() {
-            // The helper stopped: its message says why.
-            let message = self.stop();
-            return Err(Error::Encoder(message));
-        }
+        let frame = std::mem::take(&mut self.buffer);
+        self.buffer = self.send(frame)?;
         self.frames += 1;
         Ok(())
+    }
+
+    /// Sends the helper `message`; when it does not get through, the movie is given up and the error says why.
+    fn send(&mut self, message: Vec<u8>) -> Result<Vec<u8>, Error> {
+        let Some(feed) = self.feed.as_ref() else {
+            return Err(Error::Encoder("already finished".into()));
+        };
+        feed.send(message, &self.running, self.patience).map_err(|e| {
+            // The helper stopped: its message says why.
+            let said = self.stop();
+            Error::Encoder(match e {
+                Unsent::Gone => said,
+                Unsent::Hangs => hangs(self.patience),
+            })
+        })
     }
 
     /// Finishes the movie and moves it into place.
@@ -959,29 +1186,14 @@ impl Encoder {
         // process killed) makes it delete the file instead.
         let mut end = vec![b'E'];
         end.extend_from_slice(&self.frames.to_be_bytes());
-        if let Some(stdin) = self.stdin.as_mut()
-            && stdin.write_all(&end).and_then(|()| stdin.flush()).is_err()
-        {
-            let message = self.stop();
-            return Err(Error::Encoder(message));
-        }
-        drop(self.stdin.take());
-        let Some(mut child) = lock(&self.running.child).take() else {
-            return Err(Error::Encoder("already finished (or aborted)".into()));
-        };
-        let mut message = String::new();
-        if let Some(mut err) = child.stderr.take() {
-            let _ = err.read_to_string(&mut message);
-        }
+        self.send(end)?;
+        self.feed = None;
         // Stays registered until dropped at the end of this call, after the move into place: an abort
         // before that deletes the partial file.
-        let status = child.wait().map_err(|e| {
-            let _ = std::fs::remove_file(&self.partial);
-            Error::Encoder(e.to_string())
-        })?;
+        let status = self.wait()?;
         if !status.success() {
             let _ = std::fs::remove_file(&self.partial);
-            return Err(Error::Encoder(clean(&message, status)));
+            return Err(Error::Encoder(clean(&self.said.all(), status)));
         }
         // HDR10: the helper wrote MaxCLL as an upper bound (it starts before any frame); the
         // container's content light level now gets the measured values. A movie without the box
@@ -1007,46 +1219,63 @@ impl Encoder {
         Ok(self.target.clone())
     }
 
-    /// Stops the helper, deletes the partial file, returns what the helper said.
+    /// Waits for the helper to finish the movie: as long as it takes while it works, until it is stopped from
+    /// outside, or gives no sign of life any more.
+    fn wait(&mut self) -> Result<ExitStatus, Error> {
+        let mut life: Option<Life> = None;
+        loop {
+            // (Held only for the look, so an abort gets at the helper.)
+            let (pid, ended) = match lock(&self.running.child).as_mut() {
+                Some(c) => (c.id(), c.try_wait()),
+                None => return Err(Error::Encoder("already finished (or aborted)".into())),
+            };
+            match ended {
+                Ok(Some(status)) => {
+                    lock(&self.running.child).take();
+                    return Ok(status);
+                }
+                Ok(None) if self.running.stopped.load(Ordering::Relaxed) => {
+                    return Err(Error::Encoder(self.stop()));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    self.stop();
+                    return Err(Error::Encoder(e.to_string()));
+                }
+            }
+            std::thread::sleep(TICK);
+            let idle = life
+                .get_or_insert_with(|| Life::new(pid, &self.partial))
+                .tick(pid, &self.partial);
+            if idle >= self.patience {
+                self.stop();
+                return Err(Error::Encoder(hangs(self.patience)));
+            }
+        }
+    }
+
+    /// Stops the helper, deletes the partial file, returns what the helper said. Ends within seconds,
+    /// whatever the helper does.
     fn stop(&mut self) -> String {
-        drop(self.stdin.take());
+        self.feed = None;
         let mut message = String::new();
         let child = lock(&self.running.child).take();
         if let Some(mut child) = child {
             // A helper that stopped on its own (a write fails once it has gone) is given a moment
             // to be reaped, so that its own end is told, not the kill sent here.
-            let mut ended = None;
-            for _ in 0..50 {
-                match child.try_wait() {
-                    Ok(Some(s)) => {
-                        ended = Some(s);
-                        break;
-                    }
-                    Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
-                    Err(_) => break,
-                }
-            }
-            if ended.is_none() {
-                let _ = child.kill();
-            }
-            if let Some(mut err) = child.stderr.take() {
-                let _ = err.read_to_string(&mut message);
-            }
-            let status = match ended {
-                Some(s) => Ok(s),
-                None => child.wait(),
-            };
-            message = match (status, ended.is_some()) {
-                (Ok(s), true) => clean(&message, s),
-                (Ok(s), false) => {
-                    let m = message.trim();
-                    if m.is_empty() {
-                        format!("stopped ({s})")
-                    } else {
-                        m.trim_start_matches("lapsewerk-encode: ").to_owned()
+            let own = ended_within(&mut child, Duration::from_millis(500));
+            message = match own {
+                Some(s) => clean(&self.said.all(), s),
+                None => {
+                    let status = kill(child);
+                    let said = self.said.all();
+                    let m = said.trim().trim_start_matches("lapsewerk-encode: ");
+                    match status {
+                        _ if !m.is_empty() => m.to_owned(),
+                        Some(s) => format!("stopped ({s})"),
+                        None => "stopped (the video helper hangs in the system and could not be ended; restarting the Mac clears it)".to_owned(),
                     }
                 }
-                (Err(e), _) => e.to_string(),
             };
         }
         let _ = std::fs::remove_file(&self.partial);
@@ -1225,15 +1454,57 @@ mod tests {
 
     /// Tests that start encoders run one at a time: they share the process-wide list of running
     /// movies, and one of them stops every movie in it (`abort_all`).
-    fn serial() -> MutexGuard<'static, ()> {
+    ///
+    /// None waits for ever: the message names the test that holds the others up.
+    fn serial(test: &'static str) -> MutexGuard<'static, ()> {
         static SERIAL: Mutex<()> = Mutex::new(());
-        lock(&SERIAL)
+        static HOLDER: Mutex<&str> = Mutex::new("");
+        let started = Instant::now();
+        loop {
+            let got = match SERIAL.try_lock() {
+                Ok(g) => Some(g),
+                Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => None,
+            };
+            if let Some(g) = got {
+                *lock(&HOLDER) = test;
+                return g;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(300),
+                "{test} waited 5 minutes for {}",
+                *lock(&HOLDER)
+            );
+            std::thread::sleep(TICK);
+        }
     }
 
+    /// The end of a helper that is to end by itself.
+    fn ends(child: &mut Child, what: &str) -> ExitStatus {
+        ended_within(child, Duration::from_secs(60)).unwrap_or_else(|| {
+            let _ = child.kill();
+            panic!("the helper did not end within a minute: {what}")
+        })
+    }
+
+    /// A file of this test's own, deleted with its folder when the test ends.
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("lapsewerk-video-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir.join(name)
+        struct Dir(PathBuf);
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        thread_local! {
+            static DIR: Dir = {
+                static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                let k = NEXT.fetch_add(1, Ordering::Relaxed);
+                let dir = std::env::temp_dir().join(format!("lapsewerk-video-test-{}-{k}", std::process::id()));
+                std::fs::create_dir_all(&dir).unwrap();
+                Dir(dir)
+            };
+        }
+        DIR.with(|d| d.0.join(name))
     }
 
     /// Started through a link elsewhere (a package manager's `bin/lapsewerk` pointing into the app
@@ -1347,9 +1618,14 @@ if n == 0: abandon("no frames")
 
     #[cfg(unix)]
     fn fake_helper() -> PathBuf {
+        fake_helper_with("fake-encode.py", FAKE_HELPER)
+    }
+
+    #[cfg(unix)]
+    fn fake_helper_with(name: &str, program: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let path = scratch("fake-encode.py");
-        std::fs::write(&path, FAKE_HELPER).unwrap();
+        let path = scratch(name);
+        std::fs::write(&path, program).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
@@ -1371,7 +1647,7 @@ if n == 0: abandon("no frames")
     #[cfg(unix)]
     #[test]
     fn partial_movies_are_cleaned_up_however_writing_ends() {
-        let _serial = serial();
+        let _serial = serial("partial_movies_are_cleaned_up_however_writing_ends");
         let helper = fake_helper();
         let rgb = vec![7u16; 64 * 32 * 3];
         let running = || lock(&RUNNING).len();
@@ -1399,8 +1675,8 @@ if n == 0: abandon("no frames")
         let partial = e.partial.clone();
         appears(&partial);
         let mut child = lock(&e.running.child).take().unwrap();
-        drop(e.stdin.take());
-        assert!(!child.wait().unwrap().success());
+        e.feed = None;
+        assert!(!ends(&mut child, "input ended without the end mark").success());
         assert!(!partial.exists(), "the helper left its movie behind");
         drop(e);
         assert_eq!(running(), 0);
@@ -1458,14 +1734,150 @@ if n == 0: abandon("no frames")
         assert_eq!(std::fs::metadata(&appeared).unwrap().len(), 64 * 32 * 8);
     }
 
+    /// A helper that answers to nothing (no input read, no polite signal heard): writing, the end and an
+    /// abort all come back, and nothing is left.
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_that_hangs_is_given_up() {
+        let _serial = serial("a_helper_that_hangs_is_given_up");
+        let deaf = fake_helper_with(
+            "deaf.py",
+            r#"#!/usr/bin/python3
+import signal, sys, time
+for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP): signal.signal(s, signal.SIG_IGN)
+open(sys.argv[sys.argv.index("--out") + 1], "wb").write(b"begun")
+time.sleep(120)
+"#,
+        );
+        let rgb = vec![7u16; 64 * 32 * 3];
+        let make = |name: &str| {
+            let to = scratch(name);
+            let e = Encoder::create_with(|| Ok(deaf.clone()), &to, settings(Codec::Hevc), false).unwrap();
+            appears(&e.partial);
+            let partial = e.partial.clone();
+            (e, partial, to)
+        };
+        // As many frames as the pipe holds go in, then one waits.
+        let fill = |e: &mut Encoder| (0..100).find_map(|_| e.push(&rgb, 64, 0, 0).err()).unwrap();
+        let begun = Instant::now();
+
+        // Stopped from another thread while a frame waits (the app's "cancel").
+        let (mut e, partial, _) = make("deaf-push.mov");
+        let stopper = e.stopper();
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            stopper.stop();
+        });
+        assert!(matches!(fill(&mut e), Error::Encoder(_)));
+        assert!(!partial.exists());
+        other.join().unwrap();
+        drop(e);
+
+        // Nobody stops it: given up once its time is over, with what helps.
+        let (mut e, partial, _) = make("deaf-alone.mov");
+        e.patience = Duration::from_millis(300);
+        let said = fill(&mut e).to_string();
+        assert!(
+            said.contains("not answered") && said.contains("restart"),
+            "{said}"
+        );
+        assert!(!partial.exists());
+        drop(e);
+
+        // The end mark is taken by the pipe, but no movie comes.
+        let (mut e, partial, target) = make("deaf-end.mov");
+        e.patience = Duration::from_millis(1500);
+        e.push(&rgb, 64, 0, 0).unwrap();
+        let said = e.finish().unwrap_err().to_string();
+        assert!(said.contains("not answered"), "{said}");
+        assert!(!partial.exists() && !target.exists());
+
+        // Stopped, or aborted, while it finishes.
+        let (e, partial, _) = make("deaf-stop.mov");
+        let stopper = e.stopper();
+        let other = std::thread::spawn(move || e.finish().is_err());
+        std::thread::sleep(Duration::from_millis(200));
+        stopper.stop();
+        assert!(other.join().unwrap() && !partial.exists());
+        let (e, partial, _) = make("deaf-abort.mov");
+        let other = std::thread::spawn(move || e.finish().is_err());
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(abort_all(), 1);
+        assert!(other.join().unwrap() && !partial.exists());
+
+        // Simply dropped.
+        let (e, partial, _) = make("deaf-drop.mov");
+        drop(e);
+        assert!(!partial.exists() && lock(&RUNNING).is_empty());
+        assert!(begun.elapsed() < Duration::from_secs(60), "{:?}", begun.elapsed());
+    }
+
+    /// Something the helper started keeps its error output open: nobody waits for that.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_of_the_helper_holding_its_output_holds_nothing_up() {
+        let _serial = serial("a_child_of_the_helper_holding_its_output_holds_nothing_up");
+        let program = FAKE_HELPER.replacen(
+            "import os, sys\n",
+            "import os, subprocess, sys\nsubprocess.Popen([\"/bin/sleep\", \"20\"], stdin=subprocess.DEVNULL)\n",
+            1,
+        );
+        assert!(program.contains("Popen"));
+        let helper = fake_helper_with("with-child.py", &program);
+        let rgb = vec![7u16; 64 * 32 * 3];
+        let make = |name: &str| {
+            let to = scratch(name);
+            let mut e =
+                Encoder::create_with(|| Ok(helper.clone()), &to, settings(Codec::Hevc), false).unwrap();
+            e.push(&rgb, 64, 0, 0).unwrap();
+            appears(&e.partial);
+            (e, to)
+        };
+        let begun = Instant::now();
+        let (e, to) = make("held-finished.mov");
+        assert_eq!(e.finish().unwrap(), to);
+        let (e, to) = make("held-dropped.mov");
+        let partial = e.partial.clone();
+        drop(e);
+        assert!(!partial.exists() && !to.exists());
+        // What it said is told all the same.
+        let to = scratch("held-empty.mov");
+        let e = Encoder::create_with(|| Ok(helper.clone()), &to, settings(Codec::Hevc), false).unwrap();
+        assert!(e.finish().unwrap_err().to_string().contains("no frames"));
+        assert!(begun.elapsed() < Duration::from_secs(15), "{:?}", begun.elapsed());
+    }
+
+    /// A long end is waited for as long as the movie grows.
+    #[cfg(unix)]
+    #[test]
+    fn a_long_end_is_not_cut_short() {
+        let _serial = serial("a_long_end_is_not_cut_short");
+        let program = FAKE_HELPER.replacen(
+            "            break\n",
+            "            import time\n            for _ in range(20): time.sleep(0.25); f.write(b\"more\"); f.flush()\n            break\n",
+            1,
+        );
+        assert!(program.contains("more"));
+        let helper = fake_helper_with("slow-end.py", &program);
+        let to = scratch("slow-end.mov");
+        let mut e = Encoder::create_with(|| Ok(helper), &to, settings(Codec::Hevc), false).unwrap();
+        e.push(&vec![7u16; 64 * 32 * 3], 64, 0, 0).unwrap();
+        e.patience = Duration::from_secs(3);
+        assert_eq!(e.finish().unwrap(), to);
+        assert_eq!(std::fs::metadata(&to).unwrap().len(), 64 * 32 * 8 + 80);
+    }
+
     #[test]
     fn a_window_far_outside_the_image_is_refused() {
         let mut e = Encoder {
             running: Arc::new(Running {
                 child: Mutex::new(None),
                 partial: scratch("never.mov"),
+                stopped: AtomicBool::new(false),
             }),
-            stdin: None,
+            feed: None,
+            said: Arc::default(),
+            patience: PATIENCE,
             partial: scratch("never.mov"),
             target: scratch("never-target.mov"),
             overwrite: false,
@@ -1508,7 +1920,7 @@ if n == 0: abandon("no frames")
     #[cfg(target_os = "macos")]
     #[test]
     fn writes_a_movie_for_every_codec() {
-        let _serial = serial();
+        let _serial = serial("writes_a_movie_for_every_codec");
         let (sw, sh) = (80, 40);
         let rgb: Vec<u16> = (0..sw * sh * 3).map(|i| (i * 37 % 65_536) as u16).collect();
         for codec in [
@@ -1533,7 +1945,7 @@ if n == 0: abandon("no frames")
     #[cfg(target_os = "macos")]
     #[test]
     fn the_helper_deletes_a_movie_whose_input_ends_without_the_end_mark() {
-        let _serial = serial();
+        let _serial = serial("the_helper_deletes_a_movie_whose_input_ends_without_the_end_mark");
         // What a killed Lapsewerk leaves the helper with: frames, then the input simply ends.
         let target = scratch("orphan-real.mov");
         let _ = std::fs::remove_file(&target);
@@ -1543,8 +1955,8 @@ if n == 0: abandon("no frames")
         e.push(&rgb, 64, 0, 0).unwrap();
         let partial = e.partial.clone();
         let mut child = lock(&e.running.child).take().unwrap();
-        drop(e.stdin.take());
-        assert!(!child.wait().unwrap().success());
+        e.feed = None;
+        assert!(!ends(&mut child, "input ended without the end mark").success());
         assert!(!partial.exists(), "the helper left its movie behind");
         assert!(!target.exists());
     }
@@ -1552,7 +1964,7 @@ if n == 0: abandon("no frames")
     #[cfg(target_os = "macos")]
     #[test]
     fn writes_hdr_movies() {
-        let _serial = serial();
+        let _serial = serial("writes_hdr_movies");
         let frame = lapsewerk_core::hdr::encode_frame(&vec![0.5f32; 64 * 32 * 3], 8.0);
         for (codec, transfer) in [
             (Codec::Hevc, Transfer::Pq { peak: 8.0 }),
@@ -1578,7 +1990,7 @@ if n == 0: abandon("no frames")
     #[cfg(target_os = "macos")]
     #[test]
     fn an_unfinished_movie_leaves_nothing_behind() {
-        let _serial = serial();
+        let _serial = serial("an_unfinished_movie_leaves_nothing_behind");
         let target = scratch("dropped.mov");
         let _ = std::fs::remove_file(&target);
         let rgb = vec![0u16; 64 * 32 * 3];

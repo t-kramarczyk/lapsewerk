@@ -19,6 +19,7 @@
 pub mod astro;
 pub mod blacks;
 pub mod check;
+pub mod chroma;
 pub mod daynight;
 pub mod defects;
 pub mod deflicker;

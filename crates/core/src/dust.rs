@@ -133,6 +133,8 @@ pub struct DustMap {
     pub noise: f32,
     /// Gain per map pixel and channel (1 outside the spots).
     gain: Vec<[f32; 3]>,
+    /// Each spot's own part of `gain`.
+    parts: Vec<Gains>,
 }
 
 /// Fewest frames to tell dust from the scene.
@@ -229,6 +231,7 @@ pub fn estimate(frames: &[Luma], params: &DustParams) -> Option<DustMap> {
     let decode = decode_table();
     let mut gain = vec![[1.0f32; 3]; w * h];
     let mut found: Vec<Spot> = Vec::new();
+    let mut parts: Vec<Gains> = Vec::new();
     for (candidate, _) in order {
         let view: Vec<&Luma> = if work.is_empty() {
             frames.clone()
@@ -260,6 +263,7 @@ pub fn estimate(frames: &[Luma], params: &DustParams) -> Option<DustMap> {
             }
         }
         found.push(spot);
+        parts.push(gains);
     }
     Some(DustMap {
         width: w,
@@ -267,6 +271,177 @@ pub fn estimate(frames: &[Luma], params: &DustParams) -> Option<DustMap> {
         spots: found,
         noise,
         gain,
+        parts,
+    })
+}
+
+/// How a spot looks in the finished frames, for telling what anyone would see as a dust spot from the
+/// scene's own dark places and from dust too faint to notice ([`Look::clear`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    /// How much darker it is on the screen than its surroundings, in steps of 8-bit video (median over the
+    /// frames).
+    pub step: f32,
+    /// The weakest of eight sectors of its disc against their mean: near 1 for dust, which is round; low,
+    /// even negative, for a crack, a shadow, a piece of a line.
+    pub round: f32,
+    /// The strongest unevenness of the surroundings, over patches of about its size, against its own depth:
+    /// near 0 on sky; on rock, snow and walls it is one dark place among others.
+    pub uneven: f32,
+    /// Its depth in the fifth of the frames that show it least, against its depth: near 1 for dust, which
+    /// takes the same share of any light.
+    pub steady: f32,
+}
+
+impl Look {
+    /// Not larger than this part of the frame's short side (its radius; the largest real one had 0.053): what
+    /// seems a larger spot is where dark clouds stood more often than beside it.
+    pub const LARGEST: f32 = 0.08;
+    /// Darker by at least this many steps of 8-bit video. Judged by eye on real series: a spot of 7 to 16
+    /// steps catches it at once, one of 2.3 (3 % of the light) has to be looked for, at 1.7 it shows only
+    /// with the contrast raised.
+    pub const STEP: f32 = 3.0;
+    // The three below lie between the dust plain to see in real series and the spots of the scene itself found
+    // there (55 series: 7 spots of dust plain to see in 5 of them, taken at two places; 96 others).
+    /// Dust plain to see: 0.79 to 0.97; the scene's own (rock, snow, water, walls, wires): up to 0.72, and up to
+    /// 0.53 where the ground is as even as [`Self::UNEVEN`] asks.
+    pub const ROUND: f32 = 0.7;
+    /// Dust plain to see: up to 0.35 (clouds pass behind it); the scene's own mostly from 0.5.
+    pub const UNEVEN: f32 = 0.45;
+    /// Dust plain to see: 0.51 (a day of clouds) to 0.99; below this it is not there most of the time.
+    pub const STEADY: f32 = 0.4;
+
+    /// Whether it is dust beyond doubt and plain to see in the video.
+    #[must_use]
+    pub fn clear(&self) -> bool {
+        self.step >= Self::STEP
+            && self.round >= Self::ROUND
+            && self.uneven <= Self::UNEVEN
+            && self.steady >= Self::STEADY
+    }
+}
+
+/// Measures how spot `s` looks in `frames` ([`Look`]); `None` where it cannot be told.
+fn look(frames: &[Luma], s: &Spot, w: usize, h: usize) -> Option<Look> {
+    let (inner, outer) = (2.0 * s.radius + 1.0, 3.2 * s.radius + 7.0);
+    let (left, top) = ((s.x - outer).floor(), (s.y - outer).floor());
+    let side = (2.0 * outer).ceil() as usize + 2;
+    // Of the square around it: (place in the square, image index, x, y from the centre in units of `outer`,
+    // distance in pixels).
+    let mut ring = Vec::new();
+    let mut disc = Vec::new();
+    for v in 0..side {
+        for u in 0..side {
+            let (x, y) = (left + u as f32, top + v as f32);
+            if x < 0.0 || y < 0.0 || x >= w as f32 || y >= h as f32 {
+                continue;
+            }
+            let (dx, dy) = (x - s.x, y - s.y);
+            let d = dx.hypot(dy);
+            let at = (
+                v * side + u,
+                y as usize * w + x as usize,
+                f64::from(dx / outer),
+                f64::from(dy / outer),
+                d,
+            );
+            if d <= s.radius {
+                disc.push(at);
+            } else if d >= inner && d <= outer {
+                ring.push(at);
+            }
+        }
+    }
+    let expected = std::f32::consts::PI * (outer * outer - inner * inner);
+    if s.radius > Look::LARGEST * w.min(h) as f32 || (ring.len() as f32) < 0.9 * expected || disc.is_empty() {
+        return None;
+    }
+    let middle = (0.6 * s.radius).max(1.5);
+    let mut ratios: Vec<Vec<f32>> = vec![Vec::with_capacity(frames.len()); side * side];
+    let (mut depths, mut steps) = (Vec::new(), Vec::new());
+    for f in frames {
+        let value = |i: usize| f64::from(f.data.get(i).copied().unwrap_or(0.0));
+        let samples: Vec<(f64, f64, f64)> = ring.iter().map(|a| (a.2, a.3, value(a.1))).collect();
+        let Some(k) = fit_robust(&samples) else { continue };
+        let (mut sum, mut n) = (0.0f64, 0.0f64);
+        for &(at, i, x, y, d) in disc.iter().chain(&ring) {
+            let z = k[0] + k[1] * x + k[2] * y + k[3] * x * x + k[4] * x * y + k[5] * y * y;
+            let r = value(i) / z.max(1e-6);
+            if let Some(list) = ratios.get_mut(at) {
+                list.push(r as f32);
+            }
+            if d <= middle {
+                sum += r;
+                n += 1.0;
+            }
+        }
+        let depth = (1.0 - sum / n.max(1.0)) as f32;
+        let light = k[0].max(0.0) as f32;
+        depths.push(depth);
+        steps.push(255.0 * (linear_to_srgb(light) - linear_to_srgb(light * (1.0 - depth))));
+    }
+    if depths.len() < MIN_FRAMES {
+        return None;
+    }
+    let darker: Vec<Option<f32>> = ratios
+        .iter_mut()
+        .map(|r| median_and_error(r).map(|(m, _)| 1.0 - m))
+        .collect();
+    let mean = |of: &mut dyn Iterator<Item = usize>| {
+        let (s, n) = of
+            .filter_map(|at| darker.get(at).copied().flatten())
+            .fold((0.0f32, 0.0f32), |(s, n), v| (s + v, n + 1.0));
+        (n > 0.0).then(|| s / n)
+    };
+    let depth = mean(&mut disc.iter().filter(|a| a.4 <= middle).map(|a| a.0))?;
+    if depth <= 0.0 {
+        return None;
+    }
+    // Eight sectors (the centre belongs to none).
+    let sectors: Vec<f32> = (0..8)
+        .filter_map(|k| {
+            mean(
+                &mut disc
+                    .iter()
+                    .filter(|a| {
+                        let turn = (a.3.atan2(a.2) / std::f64::consts::TAU + 0.5) * 8.0;
+                        a.4 > 0.3 * s.radius && (turn as usize).min(7) == k
+                    })
+                    .map(|a| a.0),
+            )
+        })
+        .collect();
+    let of_all = sectors.iter().sum::<f32>() / sectors.len().max(1) as f32;
+    if of_all <= 0.0 {
+        return None;
+    }
+    // Patches of the ring.
+    let patch = ((0.6 * s.radius) as usize).max(2);
+    let mut patches: std::collections::BTreeMap<(usize, usize), (f32, usize)> =
+        std::collections::BTreeMap::new();
+    for a in &ring {
+        if let Some(v) = darker.get(a.0).copied().flatten() {
+            let p = patches
+                .entry((a.0 / side / patch, a.0 % side / patch))
+                .or_default();
+            p.0 += v;
+            p.1 += 1;
+        }
+    }
+    let uneven = patches
+        .values()
+        .filter(|p| p.1 * 5 > patch * patch * 4)
+        .map(|p| (p.0 / p.1 as f32).abs())
+        .fold(0.0f32, f32::max);
+    let part = |v: &mut Vec<f32>, share: usize| {
+        v.sort_by(f32::total_cmp);
+        v.get(v.len() * share / 100).copied()
+    };
+    Some(Look {
+        step: part(&mut steps, 50)?,
+        round: sectors.iter().copied().fold(f32::INFINITY, f32::min) / of_all,
+        uneven: uneven / depth,
+        steady: part(&mut depths, 20)? / depth,
     })
 }
 
@@ -565,6 +740,42 @@ fn fit_quadratic(samples: &[(f64, f64, f64)]) -> Option<[f64; 6]> {
 }
 
 impl DustMap {
+    /// How each spot looks in `frames`, those the map was made from (`None`: cannot be told).
+    #[must_use]
+    pub fn looks(&self, frames: &[Luma]) -> Vec<Option<Look>> {
+        self.spots
+            .iter()
+            .map(|s| look(frames, s, self.width, self.height))
+            .collect()
+    }
+
+    /// The map with only the spots `keep` says yes to (by their place in [`Self::spots`]).
+    #[must_use]
+    pub fn only(&self, keep: impl Fn(usize) -> bool) -> Self {
+        let mut gain = vec![[1.0f32; 3]; self.width * self.height];
+        let (mut spots, mut parts) = (Vec::new(), Vec::new());
+        for (k, (s, p)) in self.spots.iter().zip(&self.parts).enumerate() {
+            if !keep(k) {
+                continue;
+            }
+            for &(i, g) in p {
+                if let Some(v) = gain.get_mut(i) {
+                    for (a, b) in v.iter_mut().zip(g) {
+                        *a *= b;
+                    }
+                }
+            }
+            spots.push(*s);
+            parts.push(p.clone());
+        }
+        Self {
+            spots,
+            gain,
+            parts,
+            ..*self
+        }
+    }
+
     /// Whether no dust was found.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -1140,6 +1351,65 @@ mod tests {
         // Away from the spots nothing changes.
         let untouched = to_srgb16(&frame(k, true));
         assert_eq!(img[(150 * W + 30) * 3], untouched[(150 * W + 30) * 3]);
+    }
+
+    /// Of what stays at its place only a round spot plain to see on even ground is clear: no faint one, no
+    /// streak, no rock.
+    #[test]
+    fn only_round_dust_plain_to_see_is_clear() {
+        let frames: Vec<Luma> = (0..20)
+            .map(|k| {
+                let mut f = frame(k, false);
+                for y in 0..H {
+                    for x in 0..W {
+                        let (xf, yf) = (x as f32, y as f32);
+                        let soft = |d2: f32| (-2.0 * d2).exp();
+                        let round = |cx: f32, cy: f32, r: f32| {
+                            soft(((xf - cx).powi(2) + (yf - cy).powi(2)) / (r * r))
+                        };
+                        f.data[y * W + x] *= (1.0 - 0.12 * round(100.0, 80.0, 9.0))
+                            * (1.0 - 0.02 * round(330.0, 60.0, 9.0))
+                            * (1.0
+                                - 0.12 * soft(((xf - 220.0) / 25.0).powi(2) + ((yf - 110.0) / 4.0).powi(2)));
+                    }
+                }
+                f
+            })
+            .collect();
+        let map = estimate(&frames, &DustParams::default()).unwrap();
+        let looks = map.looks(&frames);
+        let clear: Vec<&Spot> = map
+            .spots
+            .iter()
+            .zip(&looks)
+            .filter_map(|(s, l)| l.is_some_and(|l| l.clear()).then_some(s))
+            .collect();
+        assert_eq!(clear.len(), 1, "{:?} {looks:?}", map.spots);
+        assert!((clear[0].x - 100.0).abs() < 3.0 && (clear[0].y - 80.0).abs() < 3.0);
+        assert!(map.spots.len() > 1, "the faint one is found too: {:?}", map.spots);
+        let rock = Spot {
+            x: 200.0,
+            y: 250.0,
+            radius: 7.0,
+            reach: 10.0,
+            depth: 0.1,
+        };
+        assert!(!look(&frames, &rock, W, H).is_some_and(|l| l.clear()));
+
+        // The map of some of the spots leaves the others in; that of all is the map itself.
+        let mut whole = to_srgb16(&frames[3]);
+        let mut same = whole.clone();
+        let mut some = whole.clone();
+        let before = whole.clone();
+        map.apply_srgb16(&mut whole, W, H);
+        map.only(|_| true).apply_srgb16(&mut same, W, H);
+        assert!(whole == same);
+        map.only(|k| looks[k].is_some_and(|l| l.clear()))
+            .apply_srgb16(&mut some, W, H);
+        let at = |x: usize, y: usize| (y * W + x) * 3;
+        assert_eq!(some[at(100, 80)], whole[at(100, 80)]);
+        assert_ne!(some[at(100, 80)], before[at(100, 80)]);
+        assert_eq!(some[at(330, 60)], before[at(330, 60)]);
     }
 
     #[test]

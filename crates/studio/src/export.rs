@@ -5,6 +5,7 @@
 //! bounded however long the sequence is.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
@@ -47,6 +48,8 @@ pub struct Corrections<'a> {
     /// Per photo, its place between the darkest and brightest light (0..1), when the sharpening
     /// follows the light ([`crate::light_shares`]).
     pub light: Option<&'a [f64]>,
+    /// The lively look's smoothing of coloured noise, per frame ([`lapsewerk_core::chroma::calm`]).
+    pub calm: Option<&'a [f64]>,
 }
 
 /// One output of a render: how it is made and what its frames are developed with.
@@ -103,17 +106,79 @@ pub fn render_lanes(
     }
     let workers = lanes.iter().map(|l| l.args.jobs).max().unwrap_or(1);
     let started = Instant::now();
-    develop(&mut runs, &jobs, (n, workers), rep)?;
+    let stoppers: Vec<_> = runs.iter().filter_map(|r| r.encoder.sink.stopper()).collect();
+    cancellable(&stoppers, rep, || {
+        develop(&mut runs, &jobs, (n, workers), rep)?;
+        finish_all(runs, seq, started, lanes.len(), &mut out, rep)
+    })?;
+    Ok(out.into_iter().flatten().collect())
+}
+
+/// How long the movies' encoder may take over what it is at when the user cancels.
+const LET_GO: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Runs `work`; once the user cancels, the movies are stopped even while `work` waits for their encoder,
+/// so cancelling always ends.
+fn cancellable(
+    movies: &[lapsewerk_video::Stopper],
+    rep: &dyn Reporter,
+    work: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    /// Ends the watch, also when `work` crashes.
+    struct Over<'a>(&'a AtomicBool);
+    impl Drop for Over<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let over = AtomicBool::new(false);
+    let stopped = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        if !movies.is_empty() {
+            scope.spawn(|| {
+                let tick = std::time::Duration::from_millis(50);
+                let mut since = None;
+                while !over.load(Ordering::Relaxed) {
+                    if rep.cancelled() && since.get_or_insert_with(Instant::now).elapsed() >= LET_GO {
+                        stopped.store(true, Ordering::Relaxed);
+                        movies.iter().for_each(lapsewerk_video::Stopper::stop);
+                        return;
+                    }
+                    std::thread::sleep(tick);
+                }
+            });
+        }
+        let _over = Over(&over);
+        work()
+    })
+    .map_err(|e| {
+        if stopped.load(Ordering::Relaxed) {
+            CANCELLED.to_owned()
+        } else {
+            e
+        }
+    })
+}
+
+/// Closes every output once all photos went through (`out`: their paths, by output).
+fn finish_all(
+    runs: Vec<Run<'_, '_>>,
+    seq: &Sequence,
+    started: Instant,
+    outputs: usize,
+    out: &mut [Option<std::path::PathBuf>],
+    rep: &dyn Reporter,
+) -> Result<(), String> {
     // With several outputs one that fails does not take the finished others with it.
     let mut failed: Vec<String> = Vec::new();
     for run in runs {
         let at = run.at;
-        if lanes.len() > 1 {
-            rep.note(&format!("output {} of {}:", at + 1, lanes.len()));
+        if outputs > 1 {
+            rep.note(&format!("output {} of {outputs}:", at + 1));
         }
         let path = match run.finish(seq, started, rep) {
             Ok(path) => path,
-            Err(e) => match lapsewerk_video::kept_beside(&e).filter(|_| lanes.len() > 1) {
+            Err(e) => match lapsewerk_video::kept_beside(&e).filter(|_| outputs > 1) {
                 Some((_, path)) => {
                     rep.note(&e);
                     path
@@ -128,10 +193,11 @@ pub fn render_lanes(
             *slot = Some(path);
         }
     }
-    if !failed.is_empty() {
-        return Err(failed.join("; "));
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("; "))
     }
-    Ok(out.into_iter().flatten().collect())
 }
 
 /// An output while it is rendered.
@@ -440,7 +506,7 @@ fn open<'a, 'f>(
         // its geometry, said where the frames' runs are.
         let (lens, how) = seq.lens(0);
         let made = format!(
-            "{}; lens {}: {}; lens profiles: {}; base look: {}",
+            "{}; lens {}: {}; lens profiles: {}; base look: {}{}",
             made_by(seq, &args.out),
             if lens.is_empty() { "unnamed" } else { lens.as_str() },
             match how {
@@ -451,7 +517,12 @@ fn open<'a, 'f>(
                 None => "not corrected",
             },
             lapsewerk_develop::lens_db::words(),
-            if args.base_look { "on" } else { "off" }
+            if args.base_look { "on" } else { "off" },
+            if args.base_look && args.lively {
+                ", lively look"
+            } else {
+                ""
+            }
         );
         let made = match seq.camera_profile() {
             Some(p) => format!("{made}; colour: {}", p.words()),
@@ -800,6 +871,7 @@ impl Run<'_, '_> {
             regional,
             motion,
             light,
+            calm,
             ..
         } = self.fix;
         let Self {
@@ -842,6 +914,9 @@ impl Run<'_, '_> {
             && let Some(&l) = light.and_then(|l| l.get(i))
         {
             lapsewerk_core::blacks::deepen(&mut rgb, lapsewerk_core::blacks::night_share(l));
+        }
+        if let Some(&much) = calm.and_then(|c| c.get(i)) {
+            lapsewerk_core::chroma::calm(&mut rgb, w, much);
         }
         if let Some(view) = held.as_ref().and_then(|v| v.get(i)) {
             let win = lapsewerk_core::framing::Window {
@@ -1336,6 +1411,8 @@ fn manifest(args: &RenderArgs, plan: &DevelopPlan, offsets: &[f64], n: usize) ->
         env!("LAPSEWERK_LIGHTCRAFT"),
         used_only(&format!("{r:?}"))
     );
+    // (The lively look is said by its name: measured, it may differ by a hair from run to run.)
+    let plan = &plan.without_frame_looks();
     for &k in plan.keyframes() {
         text.push_str(&format!(" {k}:{:?}", plan.settings(k, 0.0)));
     }
@@ -1365,6 +1442,7 @@ fn used_only(text: &str) -> String {
         .replace(&format!(" fade: {unfaded:?},"), "")
         .replace(" hold_disc: false,", "")
         .replace(" denoise_stars: false,", "")
+        .replace(" lively: false,", "")
 }
 
 /// The render's settings in words, one `name: value` a line, for a refused resume to say which
@@ -1391,7 +1469,8 @@ fn settings_in_words(args: &RenderArgs, plan: &DevelopPlan, n: usize) -> String 
 /// render's fingerprint that come from the settings alone (not the frame count, repairs or
 /// keyframes, which the analysis decides or the writer compares later). Deflicker, keep light and
 /// passes are left out: they only decide the offsets, which are compared with a tolerance.
-const EARLY_SETTINGS: [&str; 19] = [
+const EARLY_SETTINGS: [&str; 20] = [
+    "lively look",
     "hold disc",
     "fade",
     "sky clean-up",
@@ -1447,6 +1526,9 @@ fn args_in_words(args: &RenderArgs, n: usize) -> Vec<String> {
     }
     if args.denoise_stars {
         words.push("denoise: along the stars".to_owned());
+    }
+    if args.lively {
+        words.push("lively look: on".to_owned());
     }
     if args.hold_disc {
         words.push("hold disc: on".to_owned());
@@ -1565,7 +1647,14 @@ fn usual_words(args: &RenderArgs, n: usize) -> Vec<String> {
                 }
             )
         ),
-        format!("dust: {}", if args.dust { "on" } else { "off" }),
+        format!(
+            "dust: {}",
+            match args.dust {
+                crate::Dust::Off => "off",
+                crate::Dust::Clear => "plain",
+                crate::Dust::All => "on",
+            }
+        ),
         format!(
             "regional: {}",
             args.regional
@@ -1752,6 +1841,11 @@ fn note_delivery(
             "off (the keyframes' own look)".to_owned()
         }
     ));
+    if args.base_look && args.lively {
+        text.push_str(
+            "look       lively: contrast, clarity and colour by the light of the scene, sky and land apart where they can be told\n",
+        );
+    }
     text.push_str(&format!(
         "program    Lapsewerk {}, LightCraft {}\n",
         env!("CARGO_PKG_VERSION"),
@@ -2192,6 +2286,14 @@ enum Sink<'f> {
 }
 
 impl Sink<'_> {
+    /// Stops it from outside, a movie of its own.
+    fn stopper(&self) -> Option<lapsewerk_video::Stopper> {
+        match self {
+            Self::Movie(e) => Some(e.stopper()),
+            Self::Frames(_) | Self::Film(_) => None,
+        }
+    }
+
     /// Keeps the frame there (whole, as written) as the next one.
     fn keep(&mut self) -> Result<(), String> {
         match self {

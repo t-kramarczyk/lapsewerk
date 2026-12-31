@@ -1447,12 +1447,12 @@ fn hints(app: &mut App, ui: &mut egui::Ui) {
         }
         // Sensor dust found while its removal is off: said here already, where the analysis is
         // read, not only once the preview shows it.
-        let dust = p.dust_known.filter(|n| *n > 0 && !p.finish.dust);
+        let dust = p.dust_left();
         if let Some(n) = dust {
             ui.horizontal_wrapped(|ui| {
                 warn(ui, crate::text::counted(t.dust_seen, n));
                 if ui.small_button(t.dust_turn_on).clicked() {
-                    p.finish.dust = true;
+                    p.finish.dust_clear = true;
                     dust_on = true;
                 }
             });
@@ -2605,7 +2605,7 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
     let auto_lift_possible = p.base_look();
     let lens_profile = p.lens.1 == Some(true);
     // Dust the preview's corrections found while its removal is off: pointed out at its switch.
-    let dust_seen = p.dust_known.filter(|n| *n > 0);
+    let dust_seen = p.dust_left();
     // The sun or moon held still: which frames miss it, once that was measured.
     let disc_held = if p.finish.hold_disc { p.disc_held() } else { None };
     let skip = p.skip;
@@ -3055,6 +3055,10 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
                             });
                         ui.add_space(6.0);
                     }
+                    // (Photos edited by hand say themselves how the video looks.)
+                    if auto_lift_possible {
+                        option(ui, t.lively, t.lively_detail, &mut f.lively, |_, _| {});
+                    }
                     group(ui, t.group_steady);
                     option(ui, t.stabilize, t.stabilize_detail, &mut f.stabilize, |ui, _| {
                         ui.checkbox(&mut f.subpixel, t.subpixel)
@@ -3067,14 +3071,28 @@ fn finishing(app: &mut App, ui: &mut egui::Ui) {
                             leave_out = disc_cut(ui, t, h, !busy);
                         }
                     });
-                    if let Some(n) = dust_seen.filter(|_| !f.dust) {
+                    if let Some(n) = dust_seen {
                         ui.label(
                             RichText::new(crate::text::counted(t.dust_seen, n))
                                 .color(theme::WARN)
                                 .size(12.5),
                         );
                     }
-                    option(ui, t.dust, t.dust_detail, &mut f.dust, |_, _| {});
+                    let mut dust = f.dust || f.dust_clear;
+                    let before = dust;
+                    option(ui, t.dust, t.dust_detail, &mut dust, |ui, _| {
+                        let mut clear = f.dust_clear && !f.dust;
+                        if ui
+                            .checkbox(&mut clear, t.dust_clear)
+                            .on_hover_text(t.dust_clear_tip)
+                            .changed()
+                        {
+                            (f.dust, f.dust_clear) = (!clear, clear);
+                        }
+                    });
+                    if dust != before {
+                        (f.dust, f.dust_clear) = (dust, false);
+                    }
                     option(ui, t.denoise, t.denoise_detail, &mut f.denoise, |ui, _| {
                         ui.checkbox(&mut f.denoise_stars, t.denoise_stars)
                             .on_hover_text(t.denoise_stars_tip);
@@ -3742,12 +3760,7 @@ fn preview_page(app: &mut App, ui: &mut egui::Ui) {
         }
     }
     // Dust found while its removal is off: said under the preview, which shows it.
-    let dust = app
-        .project
-        .as_ref()
-        .filter(|p| !p.finish.dust)
-        .and_then(|p| p.dust_known)
-        .filter(|n| *n > 0);
+    let dust = app.project.as_ref().and_then(|p| p.dust_left());
     if let Some(n) = dust {
         ui.horizontal_wrapped(|ui| {
             ui.label(
@@ -3758,7 +3771,7 @@ fn preview_page(app: &mut App, ui: &mut egui::Ui) {
             if ui.small_button(t.dust_turn_on).clicked()
                 && let Some(p) = app.project.as_mut()
             {
-                p.finish.dust = true;
+                p.finish.dust_clear = true;
                 app.save_project_settings();
             }
         });
@@ -4553,7 +4566,7 @@ fn export(app: &mut App, ui: &mut egui::Ui) {
                 });
             ui.add_space(12.0);
             // Dust seen and its removal off: said once more before the export.
-            if let Some(n) = p.dust_known.filter(|n| *n > 0 && !p.finish.dust) {
+            if let Some(n) = p.dust_left() {
                 // The text wrapped beside its button (on one row it pushed the button below).
                 ui.horizontal(|ui| {
                     ui.allocate_ui(egui::vec2(620.0, 40.0), |ui| {
@@ -4567,7 +4580,7 @@ fn export(app: &mut App, ui: &mut egui::Ui) {
                         );
                     });
                     if ui.small_button(t.dust_turn_on).clicked() && !exporting {
-                        p.finish.dust = true;
+                        p.finish.dust_clear = true;
                         turn_dust_on = true;
                     }
                 });

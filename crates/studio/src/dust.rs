@@ -8,7 +8,7 @@ use std::time::Instant;
 use lapsewerk_core::dust::{self, DustMap, DustParams, Luma};
 use lapsewerk_develop::{DeepSamples, DevelopPlan, Output, OutputSpace, Sequence};
 
-use crate::{CANCELLED, Reporter, Step};
+use crate::{CANCELLED, Dust, Reporter, Step};
 
 /// Long edge of the renders dust is looked for in.
 const EDGE: usize = 1536;
@@ -17,7 +17,8 @@ const EDGE: usize = 1536;
 const FRAMES: usize = 24;
 
 /// The dust in `seq` as rendered with `plan` and `offsets`; `None` when too few frames rendered.
-/// `video` is the movie's size, to report spot sizes in its pixels.
+/// `video` is the movie's size, to report spot sizes in its pixels. With `pick` [`Dust::Clear`] only the
+/// spots that are dust beyond doubt and plain to see ([`dust::Look::clear`]).
 ///
 /// # Errors
 /// When a render job cannot be made, or [`CANCELLED`].
@@ -27,6 +28,7 @@ pub fn find(
     offsets: &[f64],
     jobs: usize,
     video: (usize, usize),
+    pick: Dust,
     rep: &dyn Reporter,
 ) -> Result<Option<DustMap>, String> {
     let started = Instant::now();
@@ -94,23 +96,43 @@ pub fn find(
         ));
         return Ok(None);
     };
+    let all = map.spots.len();
+    let map = if pick == Dust::Clear {
+        let looks = map.looks(&frames);
+        map.only(|k| looks.get(k).copied().flatten().is_some_and(|l| l.clear()))
+    } else {
+        map
+    };
+    let others = all - map.spots.len();
     // Spot sizes in movie pixels (the map covers the whole frame; the movie, its short side at most).
     let scale = video.0.min(video.1) as f32 / map.width.min(map.height) as f32;
     let deepest = map.spots.iter().map(|s| s.depth).fold(0.0f32, f32::max);
     let largest = map.spots.iter().map(|s| s.radius).fold(0.0f32, f32::max);
-    if map.is_empty() {
+    if all == 0 {
         rep.note(&format!(
             "dust:          none found in {} frames ({:.1} s)",
             frames.len(),
             started.elapsed().as_secs_f64()
         ));
+    } else if map.is_empty() {
+        rep.note(&format!(
+            "dust:          none plain to see in {} frames ({others} faint or doubtful, --dust removes them; {:.1} s)",
+            frames.len(),
+            started.elapsed().as_secs_f64()
+        ));
     } else {
         rep.note(&format!(
-            "dust:          {} spot(s) in {} frames, darkest {:.0} %, largest radius {:.0} px in the movie (render {:.1} s, find {:.1} s)",
+            "dust:          {} spot(s){} in {} frames, darkest {:.0} %, largest radius {:.0} px in the movie ({}render {:.1} s, find {:.1} s)",
             map.spots.len(),
+            if pick == Dust::Clear { PLAIN } else { "" },
             frames.len(),
             deepest * 100.0,
             largest * scale,
+            if others > 0 {
+                format!("{others} more faint or doubtful, --dust removes them too; ")
+            } else {
+                String::new()
+            },
             rendered.as_secs_f64(),
             (started.elapsed() - rendered).as_secs_f64()
         ));
@@ -125,6 +147,20 @@ pub fn find(
         ));
     }
     Ok(Some(map))
+}
+
+/// Said of the spots of [`Dust::Clear`].
+const PLAIN: &str = " plain to see";
+
+/// How many spots plain to see `note` says were found, when it is that line of [`find`]'s.
+#[must_use]
+pub fn plain_in(note: &str) -> Option<usize> {
+    let (n, rest) = note.strip_prefix("dust:")?.trim_start().split_once(" spot(s)")?;
+    if rest.starts_with(PLAIN) {
+        n.parse().ok()
+    } else {
+        None
+    }
 }
 
 /// Up to `count` frame numbers of `n`, spread evenly, ends included.
@@ -142,7 +178,21 @@ fn spread(n: usize, count: usize) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::spread;
+    use super::{plain_in, spread};
+
+    #[test]
+    fn the_spots_plain_to_see_are_read_from_the_log() {
+        assert_eq!(
+            plain_in("dust:          2 spot(s) plain to see in 24 frames, darkest"),
+            Some(2)
+        );
+        assert_eq!(
+            plain_in("dust:          2 spot(s) in 24 frames, darkest 3 %"),
+            None
+        );
+        assert_eq!(plain_in("dust:          none plain to see in 24 frames"), None);
+        assert_eq!(plain_in("colour:        2 spot(s) plain to see"), None);
+    }
 
     #[test]
     fn spreads_over_the_sequence() {

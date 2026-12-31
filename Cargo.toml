@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/core", "crates/develop", "crates/video", "crates/studio", "apps/lapsewerk-cli", "apps/lapsewerk-app"]
 
 [workspace.package]
-version = "0.4.7"
+version = "0.4.8"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-or-later"
@@ -39,6 +39,39 @@ indexing_slicing = "warn"
 # and link time; Lapsewerk's own crates keep theirs.
 [profile.dev.package."*"]
 debug = false
+
+# The crates that work on every pixel optimised in dev builds too: the tests make whole videos, which took
+# a debug build many times as long (the Mac tests at GitHub ran over half an hour). The others stay as they
+# are: optimising them all too takes three times the work to build, for less than half of the time saved again.
+[profile.dev.package.lapsewerk-core]
+opt-level = 1
+[profile.dev.package.lapsewerk-develop]
+opt-level = 1
+[profile.dev.package.lapsewerk-studio]
+opt-level = 1
+[profile.dev.package.lapsewerk-video]
+opt-level = 1
+[profile.dev.package.lightcraft-codecs]
+debug = false
+opt-level = 1
+[profile.dev.package.lightcraft-color]
+debug = false
+opt-level = 1
+[profile.dev.package.lightcraft-engine]
+debug = false
+opt-level = 1
+[profile.dev.package.lightcraft-geom]
+debug = false
+opt-level = 1
+[profile.dev.package.lightcraft-pipeline]
+debug = false
+opt-level = 1
+[profile.dev.package.lightcraft-raster]
+debug = false
+opt-level = 1
+[profile.dev.package.lightcraft-raw]
+debug = false
+opt-level = 1
 
 [profile.release]
 lto = "thin"

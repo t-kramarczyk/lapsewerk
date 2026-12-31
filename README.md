@@ -92,6 +92,7 @@ Bildpflege beim Rendern (jeweils einzeln zuschaltbar):
 | Option | Wirkung |
 |---|---|
 | `--dust` | Sensorstaub entfernen (weiche dunkle Flecken an fester Stelle, auf glattem Grund wie Himmel) |
+| `--clear-dust` | nur die deutlich sichtbaren Staubflecken (so macht es `lapsewerk auto`; `--no-dust` lässt sie stehen) |
 | `--denoise R` | zeitliches Entrauschen über R Bilder je Seite |
 | `--blend N` | Bewegungsunschärfe aus N Bildern |
 | `--stabilize` | Verwacklung ausgleichen |
@@ -103,6 +104,7 @@ Bildpflege beim Rendern (jeweils einzeln zuschaltbar):
 | `--keep-light F` | Tag ↔ Nacht: Anteil F des echten Lichtwechsels behalten (App: 0,1) |
 | `--auto-brightness` | zu dunkel gezeigte Serie einmal anheben (Tag, Nacht mit dunklem Himmel) |
 | `--base-look` | Grund-Look für Serien ohne bearbeitete Keyframes |
+| `--lively` | lebendiger Look: Tiefe und Farbe passend zum Licht der Aufnahme, für Serien ohne bearbeitete Keyframes (so macht es `lapsewerk auto`; `--no-lively` lässt ihn weg) |
 | `--reference X,Y,B,H` | Deflicker misst nur in diesem Bildteil (Anteile 0–1, z. B. `0,0,1,0.4` = obere 40 %): Himmel ohne Scheinwerfer, Menschen, Wasser darunter |
 | `--regional CxR` | regionaler Deflicker (experimentell) |
 | `--transfer rec709` | Sendemaster (BT.1886) |

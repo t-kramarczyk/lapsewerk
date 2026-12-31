@@ -29,7 +29,8 @@ wurde; *Etwas ändern* öffnet dieselbe Serie in den normalen Schritten. Hast du
 Einstellungen und deine Keyframes. Im Projekt merkt sich die App dabei den neuen Filmnamen. Ein früherer Film wird
 nie ersetzt, der neue heißt dann zum Beispiel `Name-2.mov`. Einzelne Fotos ersetzt die Automatik nur, wenn sie sicher ein Blitz oder ein
 Scheinwerfer sind; sie nennt die Nummern, und *Meine Fotos behalten* macht den Film ohne diesen Eingriff neu. Mit bearbeiteten Keyframes
-ersetzt sie nichts. Funktionen in Erprobung schaltet die Automatik nie ein. Kommandozeile: `lapsewerk auto ORDNER`.
+ersetzt sie nichts. Dunkle Flecken vom Sensorstaub entfernt sie, wenn sie im Film deutlich zu sehen sind, und sagt, wie viele es waren.
+*Staub nicht entfernen* macht den Film ohne diesen Eingriff neu. Schwache oder fragliche Flecken bleiben stehen. Funktionen in Erprobung schaltet die Automatik nie ein. Kommandozeile: `lapsewerk auto ORDNER`.
 
 Die sechs Schritte:
 
@@ -368,6 +369,8 @@ lapsewerk auto ORDNER
 ```
 Bei mehreren Serien im Ordner listet es sie auf; mit `--series 1` nimmst du eine davon. Optionen von `render` dahinter gelten zusätzlich.
 Fotos, Keyframes und Projekt ändert `lapsewerk auto` nicht. Mit `--series` gelten die Einstellungen eines vorhandenen Projekts nicht.
+Deutlich sichtbaren Sensorstaub entfernt es und nennt die Zahl der Flecken; `--no-dust` lässt ihn stehen, `--dust` entfernt auch die schwachen.
+Der Film bekommt den lebendigen Look; `--no-lively` lässt es beim natürlichen.
 
 **Quer und hochkant in einem Durchgang:**
 ```sh
@@ -414,7 +417,9 @@ hebt den Himmel nicht an, und Flugzeuge oder Scheinwerfer, die von Bild zu Bild 
 
 **Verwackelt, z. B. bei Wind:** `--stabilize`. Das Bild wird 4 % größer gerendert und gegen das Wackeln verschoben. Bei Videos unter 2160 px an der langen Seite verschiebt Lapsewerk dabei von selbst um Bruchteile eines Pixels, damit kein halber Pixel Ruck stehen bleibt.
 
-**Sensorstaub (dunkle Flecken im Himmel):** `--dust`. Die App sucht auch bei ausgeschaltetem Schalter einmal danach und meldet gefundene Flecken schon in Schritt 2 unter „Hinweise“ und wieder unter der Vorschau (mit „Einschalten“).
+**Lebendiger Look:** `--lively` (in der App Schritt 4, bei *Automatisch* von selbst an). Lapsewerk sieht sich die Serie klein an und passt Tiefen, Lichter, Kontrast und Farbe an das Licht der Aufnahme an, wo es geht Himmel und Landschaft getrennt. Die Werte wandern weich mit, wenn es Abend oder Morgen wird. Wolken und Lampen, die dadurch ausbrennen würden, nimmt es zurück, und in dunklen Nächten glättet es die bunten Rauschpunkte. Der Look gilt nur, solange kein Keyframe von Hand bearbeitet ist, und nicht in HDR. Zu sehen ist er in der Vorschau des Films und im Export, nicht in den Reglern der Keyframes. Wer mehr will, bearbeitet die Keyframes selbst; dann gilt nur das.
+
+**Sensorstaub (dunkle Flecken im Himmel):** `--dust`. Das entfernt alle gefundenen Flecken, auch schwache. Mit `--clear-dust` (in der App: „Nur deutlich sichtbare Flecken“) bleiben alle stehen, die im Film kaum auffallen oder zum Motiv gehören könnten, etwa ein dunkler Stein im Schnee. Die App sucht auch bei ausgeschaltetem Schalter einmal nach Staub und meldet deutlich sichtbare Flecken schon in Schritt 2 unter „Hinweise“ und wieder unter der Vorschau. „Einschalten“ entfernt genau diese.
 
 **Blitz, Scheinwerfer, fehlende Bilder:** `--replace-outliers` ersetzt Einzelbilder, die heller oder dunkler als
 ihre Nachbarn sind, `--fill-gaps` füllt Pausen der Aufnahme (bis 12 Bilder) mit Überblendungen. `lapsewerk analyze`
@@ -580,10 +585,14 @@ am Anschlag endet. Wer beide Fassungen abgibt, vergleicht sie am besten vorher.
 | `--keep-light F` | Anteil des echten Lichtwechsels, der bleibt (Tag ↔ Nacht; die App nimmt 0,1) |
 | `--auto-brightness` | zu dunkel gezeigte Serie einmal anheben (Tag auf Tageshelligkeit, Sternennacht mit dunklem Himmel) |
 | `--base-look` | Grund-Look für unbearbeitete Keyframes (Tiefen auf, Lichter gehalten, nachts tiefere Schwarztöne) |
+| `--lively` | lebendiger Look: Tiefe und Farbe passend zum Licht der Aufnahme (schließt `--base-look` ein) |
+| `--no-lively` | mit `auto`: beim natürlichen Look bleiben |
 | `--fit-orientation` | mit `--size`: quer angegebene Größe bei Hochkant-Bildern hochkant drehen |
 | `--stabilize` | Verwacklung ausgleichen |
 | `--hold-disc` | Sonne oder Mond suchen und im Video ruhig halten, so nah an `--position`, wie ihr Weg es zulässt (in Erprobung). Das Protokoll nennt die Stelle und die Bilder, in denen die Scheibe nicht ganz im Foto ist (`--skip-first` / `--skip-last` lässt sie weg). Nicht zusammen mit `--stabilize`, Kamerafahrt, Nachthimmel-Optionen und `--remove-…` |
-| `--dust` | Sensorstaub entfernen |
+| `--dust` | Sensorstaub entfernen, alle gefundenen Flecken |
+| `--clear-dust` | nur Staubflecken entfernen, die im Film deutlich zu sehen sind (so macht es `lapsewerk auto`) |
+| `--no-dust` | mit `auto`: keinen Staub entfernen |
 | `--remove-trails moving\|all` | Spuren von Flugzeugen und Satelliten aus dem Nachthimmel nehmen; `moving`: nur, was im Bild davor oder danach weitergeht (eine Sternschnuppe bleibt), `all`: jede |
 | `--remove-birds` | kleine dunkle Punkte (Vögel, Insekten) aus dem hellen Himmel nehmen (in Erprobung) |
 | `--fade-in S`, `--fade-out S` | in S Sekunden aus dem Schwarz kommen, am Ende ins Schwarz gehen |

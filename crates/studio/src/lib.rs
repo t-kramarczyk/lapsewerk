@@ -14,6 +14,7 @@ pub mod dust;
 pub mod export;
 pub mod film;
 pub mod foreign;
+pub mod look;
 pub mod measure;
 pub mod meteors;
 pub mod outputs;
@@ -150,6 +151,18 @@ pub const EXTENSIONS: &[&str] = &[
 /// the synthetic series without one stay under 0.002, the ramp's end in HG reads 0.046.
 pub const SLOW_WAVE_SAID: f64 = 0.03;
 
+/// Which sensor dust is removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Dust {
+    #[default]
+    Off,
+    /// Only what is dust beyond doubt and plain to see in the video ([`lapsewerk_core::dust::Look::clear`]):
+    /// the automatic video's choice.
+    Clear,
+    /// Every spot found.
+    All,
+}
+
 /// What the movie is and how it is made.
 #[derive(Clone, Debug)]
 pub struct RenderArgs {
@@ -205,12 +218,14 @@ pub struct RenderArgs {
     pub auto_brightness: bool,
     /// The base look ([`BASE_LOOK`]) on every frame: a sequence whose keyframes nobody edited.
     pub base_look: bool,
+    /// With the base look, a livelier one on top: depth and colour by the light of the scene ([`look`]).
+    pub lively: bool,
     /// Stabilize (render 4 % larger and move the crop against the shake).
     pub stabilize: bool,
     /// Hold the sun's or the moon's disc still ([`disc`]) at `position` of the video.
     pub hold_disc: bool,
     /// Find and remove sensor dust.
-    pub dust: bool,
+    pub dust: Dust,
     /// Frames blended into each frame (motion blur); 1: none.
     pub blend: usize,
     /// Temporal noise reduction.
@@ -571,7 +586,7 @@ pub struct MeasureSettings {
     pub stabilize: bool,
     /// Look for the sun's or the moon's disc.
     pub hold_disc: bool,
-    /// Look for sensor dust while it is not to be removed, to say so ([`Corrected::dust_seen`]):
+    /// Look for sensor dust plain to see while it is not to be removed, to say so ([`Corrected::dust_seen`]):
     /// the app does, so a spot the user has not noticed is pointed out.
     pub dust_hint: bool,
 }
@@ -1193,9 +1208,11 @@ pub struct Corrected {
     pub verified_seen: Option<Vec<Option<f64>>>,
     /// Sensor dust to remove.
     pub dust: Option<lapsewerk_core::dust::DustMap>,
-    /// Dust spots found while their removal is off ([`MeasureSettings::dust_hint`]); `Some(0)`:
+    /// Dust spots plain to see found while their removal is off ([`MeasureSettings::dust_hint`]); `Some(0)`:
     /// looked for, none; `None`: not looked for.
     pub dust_seen: Option<usize>,
+    /// The lively look of every frame ([`RenderArgs::lively`]).
+    pub lively: Option<std::sync::Arc<look::Lively>>,
     /// With a sky mask: the parts of the series in which the camera moves (first and last frame, from 0), where
     /// each frame's sky is found in it alone and the mask should be looked at. Empty: still, or no sky mask.
     pub sky_moving: Vec<(usize, usize)>,
@@ -1313,6 +1330,17 @@ pub fn framed_plan(seq: &Sequence, plan: &DevelopPlan, look: bool, video: (usize
             looked.with_crop_fit(video.0 as f64 / video.1 as f64, photo)
         }
         _ => looked,
+    }
+}
+
+/// `plan` as the outputs of `c` show it: [`framed_plan`] with `c`'s lively look.
+#[must_use]
+pub fn looked_plan(seq: &Sequence, plan: &DevelopPlan, c: &Corrected) -> DevelopPlan {
+    let r = &c.render;
+    let framed = framed_plan(seq, plan, r.base_look, (r.video.width, r.video.height));
+    match &c.lively {
+        Some(l) => l.on(framed),
+        None => framed,
     }
 }
 
@@ -2691,33 +2719,58 @@ pub fn correct(
         verified_seen = Some(v.perceived.clone());
         verified = Some(v.stops);
     }
-    // Dust last of the measurements: looked for in frames as they will be rendered.
-    let dust = if r.dust {
-        dust::find(seq, plan, &offsets, r.jobs, (r.video.width, r.video.height), rep)?
-    } else {
-        None
-    };
     // Looked for while off (the app): said, not removed; a search that fails only says nothing.
-    let dust_seen = if !r.dust && opts.dust_hint {
+    let dust_seen = if r.dust == Dust::Off && opts.dust_hint {
         dust_count(seq, plan, &offsets, &r, rep)
     } else {
         None
     };
     let undrawn: Vec<f64> = offsets.iter().zip(&drawn).map(|(o, d)| o - d).collect();
     let brightening = smoothed_triangle(&undrawn, BRIGHTENING_RADIUS);
-    Ok(Corrected {
+    let mut c = Corrected {
         offsets,
         brightening,
         second,
         regional,
         verified,
         verified_seen,
-        dust,
+        dust: None,
         dust_seen,
+        lively: None,
         sky_moving,
         size,
         render: r,
-    })
+    };
+    if c.render.lively && c.render.base_look {
+        c.lively = Some(std::sync::Arc::new(look::fit(seq, plan, &c, &a.scene, rep)?));
+    }
+    find_dust(seq, plan, &mut c, rep)?;
+    Ok(c)
+}
+
+/// The dust `c` is to be without, looked for last of all, in frames as they will be rendered (a lively look makes
+/// it plainer to see, and what is taken out has to match); `framed` is the plan without the look.
+pub(crate) fn find_dust(
+    seq: &mut Sequence,
+    framed: &DevelopPlan,
+    c: &mut Corrected,
+    rep: &dyn Reporter,
+) -> Result<(), String> {
+    let r = &c.render;
+    if r.dust == Dust::Off {
+        return Ok(());
+    }
+    let looked = c.lively.as_ref().map(|l| l.on(framed.clone()));
+    c.dust = dust::find(
+        seq,
+        looked.as_ref().unwrap_or(framed),
+        &c.offsets,
+        r.jobs,
+        (r.video.width, r.video.height),
+        r.dust,
+        rep,
+    )?;
+    Ok(())
 }
 
 /// `c`'s corrections for the render arguments `render` (the movie after the preview, or a smaller
@@ -2746,6 +2799,11 @@ pub fn reuse(
     {
         return Ok(None);
     }
+    // The lively look was made for the frames as they were finished then.
+    let lively = render.lively && render.base_look;
+    if lively && (c.lively.is_none() || render.hold_blacks != old.hold_blacks) {
+        return Ok(None);
+    }
     let mut r = render.clone();
     upright(&mut r, c.size);
     // Another shape of video frames a wide crop otherwise (`framed_plan`): worked out anew.
@@ -2758,13 +2816,23 @@ pub fn reuse(
         r.video.width, r.video.height, r.position.0, r.position.1
     ));
     note_upscale(seq, &r, rep);
-    let dust = if r.dust {
-        dust::find(
+    let lively = c.lively.clone().filter(|_| lively);
+    let looked = lively.as_ref().map(|l| {
+        l.on(framed_plan(
             seq,
             plan,
+            r.base_look,
+            (r.video.width, r.video.height),
+        ))
+    });
+    let dust = if r.dust != Dust::Off {
+        dust::find(
+            seq,
+            looked.as_ref().unwrap_or(plan),
             &c.offsets,
             r.jobs,
             (r.video.width, r.video.height),
+            r.dust,
             rep,
         )?
     } else {
@@ -2779,14 +2847,16 @@ pub fn reuse(
         verified_seen: None,
         dust,
         dust_seen: c.dust_seen,
+        lively,
         sky_moving: c.sky_moving.clone(),
         size: c.size,
         render: r,
     }))
 }
 
-/// Dust spots in `seq` as rendered (for the hint while removal is off): `None` when it cannot
-/// be told (too few frames, a render failing); never an error, as it only adds a hint.
+/// Dust spots plain to see in `seq` as rendered (for the hint while removal is off): `None` when it cannot
+/// be told (too few frames, a render failing); never an error, as it only adds a hint. The others are not
+/// counted: most of them are the scene's own (rock, snow, a wall), and dust that faint nobody sees.
 pub fn dust_count(
     seq: &mut Sequence,
     plan: &DevelopPlan,
@@ -2794,7 +2864,8 @@ pub fn dust_count(
     r: &RenderArgs,
     rep: &dyn Reporter,
 ) -> Option<usize> {
-    dust::find(seq, plan, offsets, r.jobs, (r.video.width, r.video.height), rep)
+    let video = (r.video.width, r.video.height);
+    dust::find(seq, plan, offsets, r.jobs, video, Dust::Clear, rep)
         .ok()
         .flatten()
         .map(|m| m.spots.len())
@@ -3146,17 +3217,7 @@ fn render_lanes(
     if c.render.sharpen > 0.0 && c.render.sharpen_night.is_none() && a.day_to_night() {
         rep.note("note:          a series between day and night, sharpened the same throughout: --sharpen-night 0.1 weakens it towards the night, as the app does");
     }
-    let plans: Vec<DevelopPlan> = all
-        .iter()
-        .map(|c| {
-            framed_plan(
-                seq,
-                plan,
-                c.render.base_look,
-                (c.render.video.width, c.render.video.height),
-            )
-        })
-        .collect();
+    let plans: Vec<DevelopPlan> = all.iter().map(|c| looked_plan(seq, plan, c)).collect();
     let lanes: Vec<export::Lane<'_>> = all
         .iter()
         .zip(&plans)
@@ -3171,6 +3232,7 @@ fn render_lanes(
                 motion: a.motion.as_deref(),
                 disc: a.disc.as_ref(),
                 light: light.as_deref(),
+                calm: c.lively.as_ref().map(|l| l.calm.as_slice()),
             },
             measured: c.size,
         })

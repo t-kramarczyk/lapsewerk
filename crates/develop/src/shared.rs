@@ -6,7 +6,7 @@
 //! same for every size, so it is done once and the shrinking for each. A size small enough that the
 //! loader bins the mosaic instead goes its own way (it is quick), as does anything but a plain raw.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use lightcraft_engine::RenderJob;
 use lightcraft_engine::media::{DecodedSource, SourceRef};
@@ -142,6 +142,52 @@ fn may_bin(long: usize, max_edge: usize) -> bool {
         let binned = long / k;
         binned >= max_edge.saturating_mul(9) / 10 || (k == 3 && binned >= need)
     })
+}
+
+/// The small pictures of a series as they were decoded, kept while the same frames are developed again and again
+/// with other settings: decoding is most of the time for a small render. A render from one is the very one it
+/// would be from the file.
+pub struct Kept {
+    frames: Vec<Mutex<Option<(usize, DecodedSource)>>>,
+    /// Bytes left for them.
+    room: Mutex<usize>,
+}
+
+impl Kept {
+    /// For a series of `frames`, in at most `bytes` of memory; frames beyond that are decoded every time.
+    #[must_use]
+    pub fn new(frames: usize, bytes: usize) -> Self {
+        Self {
+            frames: (0..frames).map(|_| Mutex::new(None)).collect(),
+            room: Mutex::new(bytes),
+        }
+    }
+
+    /// Lets `job` (of `frame`) start from the decoded picture: the one kept, or the file's, kept from now on.
+    pub fn load(&self, frame: usize, job: &mut RenderJob) {
+        let Some((_, size)) = wanted(job) else { return };
+        let Some(Ok(mut slot)) = self.frames.get(frame).map(Mutex::lock) else {
+            return;
+        };
+        let source = match &*slot {
+            Some((s, source)) if *s == size => source.clone(),
+            _ => {
+                // (a file that cannot be read fails in the render, with its own words)
+                let Ok(source) = job.source.load_source() else {
+                    return;
+                };
+                let bytes = source.image.width * source.image.height * 12;
+                if let Ok(mut room) = self.room.lock()
+                    && let Some(left) = room.checked_sub(bytes)
+                {
+                    *room = left;
+                    *slot = Some((size, source.clone()));
+                }
+                source
+            }
+        };
+        job.source = SourceRef::Loaded(Box::new(source));
+    }
 }
 
 #[cfg(test)]

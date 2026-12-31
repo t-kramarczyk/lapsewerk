@@ -1,12 +1,14 @@
 //! Dust detection on real frames, with and without planted dust.
 //!
-//! `cargo run --release -p lapsewerk-core --example dust_check -- DIR [SHRINK] [PLANTED] [OUT]`
+//! `cargo run --release -p lapsewerk-core --example dust_check -- DIR [SHRINK] [PLANTED] [OUT] [DEPTH]`
 //!
 //! DIR holds frame dumps `f0.raw`, `f1.raw` … (u32 width, u32 height, then width × height × 3 u16 RGB,
 //! sRGB-encoded, little-endian). The frames are shrunk by SHRINK (2) like the map renders, PLANTED
 //! spots (0) of known place, size and depth are multiplied into every frame (in linear light), and the
 //! spots found are listed, matched against the planted ones, and corrected in one frame to measure what
-//! is left of them. With OUT, every frame is written there corrected (same dump format, shrunk).
+//! is left of them. With OUT (`-`: none), every frame is written there corrected (same dump format, shrunk).
+//! With DEPTH every planted spot has that depth. Each spot is listed with its look and whether the automatic
+//! video would remove it ([`lapsewerk_core::dust::Look`]).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -91,7 +93,8 @@ fn main() {
     let dir = std::path::PathBuf::from(args.first().expect("DIR"));
     let k: usize = args.get(1).map_or(2, |s| s.parse().unwrap());
     let n_planted: usize = args.get(2).map_or(0, |s| s.parse().unwrap());
-    let out = args.get(3).map(std::path::PathBuf::from);
+    let out = args.get(3).filter(|o| *o != "-").map(std::path::PathBuf::from);
+    let depth: Option<f32> = args.get(4).map(|s| s.parse().unwrap());
     let mut paths: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .filter_map(Result::ok)
@@ -112,6 +115,9 @@ fn main() {
         let (mut small, sw, sh) = shrink(&px, w, h, k);
         if spots_in.is_empty() && n_planted > 0 {
             spots_in = planted(n_planted, sw, sh);
+            for s in &mut spots_in {
+                s.3 = depth.unwrap_or(s.3);
+            }
         }
         plant(&mut small, sw, &spots_in);
         frames.push(Luma::from_srgb16(&small, sw, sh).unwrap());
@@ -128,8 +134,11 @@ fn main() {
         started.elapsed().as_secs_f64(),
         map.noise
     );
+    let timed = std::time::Instant::now();
+    let looks = map.looks(&frames);
+    println!("looks in {:.2} s", timed.elapsed().as_secs_f64());
     let mut matched = 0;
-    for s in &map.spots {
+    for (s, look) in map.spots.iter().zip(looks) {
         let hit = spots_in
             .iter()
             .position(|p| ((p.0 - s.x).powi(2) + (p.1 - s.y).powi(2)).sqrt() < p.2.max(3.0));
@@ -137,13 +146,25 @@ fn main() {
             matched += 1;
         }
         println!(
-            "  spot at {:.0},{:.0} (full size {:.0},{:.0}) radius {:.1} depth {:.3}{}",
+            "  {} at {:.0},{:.0} (full size {:.0},{:.0}) radius {:.1} depth {:.3} {}{}",
+            if look.is_some_and(|l| l.clear()) {
+                "CLEAR"
+            } else {
+                "spot"
+            },
             s.x,
             s.y,
             s.x * k as f32,
             s.y * k as f32,
             s.radius,
             s.depth,
+            look.map_or_else(
+                || "no look".to_owned(),
+                |l| format!(
+                    "step {:.2} round {:.2} uneven {:.2} steady {:.2}",
+                    l.step, l.round, l.uneven, l.steady
+                )
+            ),
             hit.map_or(" (not planted)".into(), |i| format!(
                 " = planted #{i} depth {:.3}",
                 spots_in[i].3

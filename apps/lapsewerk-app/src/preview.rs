@@ -65,6 +65,9 @@ pub struct Source {
     pub plan: Arc<DevelopPlan>,
 }
 
+/// The plan of the finished video's pictures, where it is another than the source's (a lively look).
+type VideoPlan = Arc<Mutex<Option<Arc<DevelopPlan>>>>;
+
 /// The brightness spread of a picture: 64 bins per channel, and the shares at black and at white.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Histogram {
@@ -108,6 +111,7 @@ pub struct Previews {
     histograms: HashMap<Key, Histogram>,
     queue: Arc<(Mutex<Queue>, Condvar)>,
     source: Arc<Mutex<Option<Source>>>,
+    video_plan: VideoPlan,
     done_rx: Receiver<(Key, Result<Picture, String>)>,
     workers: Vec<std::thread::JoinHandle<()>>,
     /// Bulk work (a whole sequence for playback): its kind, how many, since when.
@@ -129,6 +133,7 @@ impl Previews {
             Condvar::new(),
         ));
         let source: Arc<Mutex<Option<Source>>> = Arc::new(Mutex::new(None));
+        let video_plan = VideoPlan::default();
         let (tx, rx) = channel();
         let threads = std::thread::available_parallelism()
             .map_or(2, std::num::NonZero::get)
@@ -137,9 +142,10 @@ impl Previews {
             .filter_map(|_| {
                 let (q, src, tx, ctx): (_, _, Sender<_>, _) =
                     (Arc::clone(&queue), Arc::clone(&source), tx.clone(), ctx.clone());
+                let video = Arc::clone(&video_plan);
                 std::thread::Builder::new()
                     .name("lapsewerk-preview".into())
-                    .spawn(move || worker(&q, &src, &tx, &ctx))
+                    .spawn(move || worker(&q, &src, &video, &tx, &ctx))
                     .ok()
             })
             .collect();
@@ -148,6 +154,7 @@ impl Previews {
             histograms: HashMap::new(),
             queue,
             source,
+            video_plan,
             done_rx: rx,
             workers,
             bulk: None,
@@ -159,7 +166,16 @@ impl Previews {
     /// Renders from `source` from now on (a new plan: pictures of the old one are dropped).
     pub fn set_source(&mut self, source: Option<Source>) {
         *lock(&self.source) = source;
+        *lock(&self.video_plan) = None;
         self.clear();
+    }
+
+    /// The finished video's pictures with `looks` from now on (none: as the source's plan has them).
+    pub fn set_video_looks(&mut self, looks: Option<&lapsewerk_studio::look::Lively>) {
+        let plan = lock(&self.source)
+            .as_ref()
+            .and_then(|s| looks.map(|l| Arc::new(l.on((*s.plan).clone()))));
+        *lock(&self.video_plan) = plan;
     }
 
     /// The histogram of frame `frame`'s large picture of `kind`, else of the newest of that frame.
@@ -413,6 +429,7 @@ impl Drop for Previews {
 fn worker(
     queue: &(Mutex<Queue>, Condvar),
     source: &Mutex<Option<Source>>,
+    video_plan: &Mutex<Option<Arc<DevelopPlan>>>,
     tx: &Sender<(Key, Result<Picture, String>)>,
     ctx: &egui::Context,
 ) {
@@ -437,6 +454,7 @@ fn worker(
                 lock(q).queued.remove(&req.key);
                 continue;
             };
+            let video = lock(video_plan).clone();
             let mut seq = lock(&src.seq);
             match (&req.key.kind, &req.settings) {
                 (Kind::Edit(_), Some(s)) => {
@@ -444,7 +462,7 @@ fn worker(
                 }
                 (Kind::Video(_), _) => lapsewerk_studio::preview_job(
                     &mut seq,
-                    &src.plan,
+                    video.as_ref().unwrap_or(&src.plan),
                     req.key.frame,
                     req.offset,
                     req.key.edge,

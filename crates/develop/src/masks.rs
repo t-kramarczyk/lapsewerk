@@ -346,6 +346,50 @@ pub fn new_mask(kind: Kind, name: &str) -> Mask {
     }
 }
 
+/// Where a mask of a look acts ([`look_mask`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Area {
+    /// The whole frame.
+    All,
+    /// The sky.
+    Sky,
+    /// Everything but the sky.
+    Ground,
+}
+
+/// A mask over `area` with `values` (adjustment, value; as [`ADJUSTMENTS`]): how a look acts. A mask's
+/// contrast, shadows, blacks and whites change the light alone (all three channels by one factor), where
+/// the controls of the same name bend every channel by itself.
+#[must_use]
+pub fn look_mask(area: Area, name: &str, values: &[(&str, f64)]) -> Mask {
+    let mut m = new_mask(
+        if area == Area::All {
+            Kind::Linear
+        } else {
+            Kind::Sky
+        },
+        name,
+    );
+    m.adjust = LocalAdjustments::default();
+    if let Some(c) = m.components.first_mut()
+        && let MaskShape::Linear { start, end } = &mut c.shape
+    {
+        // Full before its start: below the frame's lower edge.
+        *start = lightcraft_geom_point(0.5, 3.0);
+        *end = lightcraft_geom_point(0.5, 4.0);
+    }
+    m.invert = area == Area::Ground;
+    for (field, v) in values {
+        let (lo, hi) = range(field);
+        if let Some((.., put)) = ADJUST.iter().find(|(name, ..)| name == field)
+            && v.is_finite()
+        {
+            put(&mut m.adjust, v.clamp(lo, hi));
+        }
+    }
+    m
+}
+
 /// Most points kept of one stroke (a long drag is thinned to this many).
 pub const MAX_STROKE_POINTS: usize = 2000;
 

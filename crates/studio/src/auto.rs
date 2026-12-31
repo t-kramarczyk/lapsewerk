@@ -15,6 +15,14 @@ pub const KEEP_LIGHT: f64 = 0.1;
 /// Output sharpening by day.
 pub const SHARPEN: f64 = 0.3;
 
+/// The sensor dust taken out without asking: only spots anyone would see as such in the video. A spot taken
+/// for dust that is none (a rock, a crane, a gap between stars) spoils a video more than a faint one left.
+pub const DUST: crate::Dust = crate::Dust::Clear;
+
+/// The lively look ([`crate::look`]), so that the video can be shared as it is; only where no keyframe was edited
+/// by hand ([`crate::RenderArgs::base_look`]).
+pub const LIVELY: bool = true;
+
 /// What a series shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Light {

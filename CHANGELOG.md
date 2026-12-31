@@ -1,5 +1,31 @@
 # Änderungen
 
+## 0.4.8 (31.12.2026)
+
+**Bitte vor dem Update lesen:** Einen angefangenen Bilderordner aus 0.4.7 setzt 0.4.8 nicht fort. Stell ihn noch mit 0.4.7 fertig oder beginne in einem
+neuen Ordner neu. Deine Projekte bleiben erhalten.
+
+- **Automatisch: Lebendiger Look.** Filme aus der Automatik wirken nicht mehr flach. Lapsewerk passt Tiefen, Lichter, Kontrast und Farbe an das Licht
+  der Aufnahme an, Himmel und Landschaft getrennt, bei Tag anders als in der Dämmerung oder bei Sternen. Helle Wolken und Lampen
+  behält es im Blick, damit sie nicht ausbrennen. Ein dunkler Sternenhimmel wird heller gezeigt, ohne dass bunte Rauschpunkte
+  dazukommen; das feine Korn sieht man dadurch etwas mehr. *Natürlicher Look* am Ende macht den Film ohne den Look neu, *Lebendiger Look* wieder mit. Du findest
+  den Schalter auch in Schritt 4. Hast du Fotos selbst bearbeitet, gilt nur deine Bearbeitung. In HDR gibt es den Look nicht. Eine
+  Handbearbeitung kann mehr; der Look soll ein Ergebnis sein, das du gleich zeigen kannst. Die Automatik braucht damit etwas länger.
+  Kommandozeile: `lapsewerk auto` macht es genauso, `--no-lively` schaltet es ab, `render --lively` schaltet es ein.
+- **Automatisch: Staubflecken verschwinden.** Dunkle Flecken vom Staub auf dem Sensor, die im Film deutlich zu sehen sind, entfernt die Automatik jetzt
+  selbst. Am Ende steht da, wie viele es waren, und *Staub nicht entfernen* macht den Film ohne diesen Eingriff neu. Schwache oder fragliche Flecken
+  bleiben stehen. Serien, an denen du schon gearbeitet hast, behalten ihre Einstellungen. Die Suche dauert meist einige Sekunden.
+  Kommandozeile: `lapsewerk auto` macht es genauso, `--no-dust` schaltet es ab.
+- **Sensorstaub entfernen** (Schritt 4) hat dazu die Wahl „Nur deutlich sichtbare Flecken“ (`--clear-dust`). Der Schalter allein entfernt wie bisher alle
+  gefundenen Flecken.
+- **Ehrlicherer Staubhinweis:** Er zählt nur noch Flecken, die man im Film deutlich sieht. Bisher zählte er auch dunkle Stellen im Motiv mit, etwa in
+  Mauern oder Felsen.
+- **Behoben:** `lapsewerk auto --resume` setzt einen angefangenen Bilderordner jetzt fort. Bisher lehnte es ihn immer ab.
+- **Behoben:** Hatte Lapsewerk selbst Keyframes angelegt und du hast sie danach bearbeitet, legte `lapsewerk auto` trotzdem den Grundlook darüber. Jetzt gilt
+  deine Bearbeitung.
+- **Abbrechen endet immer:** Reagiert das Schreibprogramm für den Film nicht mehr, wartet Lapsewerk nicht endlos, sondern beendet es, räumt die
+  angefangene Datei weg und sagt es.
+
 ## 0.4.7 (31.12.2026)
 
 Fünf neue Funktionen. Ohne sie bleibt jeder Film, wie er mit 0.4.6 war.

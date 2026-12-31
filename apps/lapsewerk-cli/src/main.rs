@@ -110,7 +110,7 @@ usage:
   lapsewerk film    --out FILM.mov [--transition S] [--fade-in S] [--fade-out S] [--size WxH] [--fps N] …
                     --scene <folder> [OPTIONS] --scene <folder> [OPTIONS] …   (several series in one film)
   lapsewerk render  <folder> --out FILE.mov [--also …] [--size WxH] [--position X,Y] [--move-from X,Y,ZOOM] [--move-to X,Y,ZOOM] [--fps 25] [--codec prores422hq|prores422|prores4444|hevc]
-                    [--bitrate BPS] [--transfer srgb|rec709] [--hdr pq|hlg] [--hdr-peak EV] [--deflicker N] [--passes 1|2] [--verify] [--regional 6x4] [--denoise R] [--denoise-stars] [--blend N] [--tween N] [--stabilize] [--hold-disc] [--dust] [--light-pollution F] [--reduce-stars F] [--star-trails N] [--remove-trails moving|all] [--remove-birds] [--sky X,Y,W,H] [--replace-outliers] [--fill-gaps] [--keep-light F] [--wb-smooth on|off|auto] [--skip-foreign on|off|auto] [--auto-brightness] [--base-look] [--render-jobs N] [--overwrite] [--sequence] [--frames tiff|dpx|exr] [--name NAME] [--timecode HH:MM:SS:FF] [--movie] [--resume] [--fit-orientation] [--sharpen F] [--subpixel] [--replace-frames N,N] [OPTIONS]
+                    [--bitrate BPS] [--transfer srgb|rec709] [--hdr pq|hlg] [--hdr-peak EV] [--deflicker N] [--passes 1|2] [--verify] [--regional 6x4] [--denoise R] [--denoise-stars] [--blend N] [--tween N] [--stabilize] [--hold-disc] [--dust] [--clear-dust] [--light-pollution F] [--reduce-stars F] [--star-trails N] [--remove-trails moving|all] [--remove-birds] [--sky X,Y,W,H] [--replace-outliers] [--fill-gaps] [--keep-light F] [--wb-smooth on|off|auto] [--skip-foreign on|off|auto] [--auto-brightness] [--base-look] [--lively] [--render-jobs N] [--overwrite] [--sequence] [--frames tiff|dpx|exr] [--name NAME] [--timecode HH:MM:SS:FF] [--movie] [--resume] [--fit-orientation] [--sharpen F] [--subpixel] [--replace-frames N,N] [OPTIONS]
 analyze:
   --write-keyframes    make the suggested keyframes: an XMP sidecar, to edit in LightCraft, beside
                        each suggested frame that has none (existing sidecars are never changed)
@@ -193,6 +193,10 @@ render:
   --base-look          a look for keyframes nobody edited: shadows opened, highlights held,
                        some contrast and vibrance (the app uses it until a keyframe is edited);
                        left out, and said, when a keyframe is edited (another raw editor, LightCraft, app)
+  --lively             on top of the base look (which it turns on): depth and colour by the light of
+                       the scene (day, dusk, lit night, stars), sky and land apart, highlights held;
+                       measured on small frames first, evened over time; as auto does it
+  --no-lively          without it (with auto)
   --no-hold-blacks     let blacks rise with a frame shown brighter than shot (by default the
                        brightening of day to night and the camera's steps leaves black black)
   --no-space-check     render even when the destination looks too full (checked before measuring)
@@ -255,6 +259,8 @@ render:
                        work (--light-pollution, --reduce-stars, --star-trails) or --remove-…
   --dust               remove sensor dust: soft dark spots in the same place in every frame, found
                        where the scene is smooth (sky, mist, still water)
+  --clear-dust         only the spots that are dust beyond doubt and plain to see, as auto does it
+  --no-dust            none, not even those (with auto)
   --blend N            motion blur: each frame blended with its neighbours, N frames in all (2-8)
   --light-pollution F  night sky: take this fraction (0-1) of the light pollution out: a smooth glow
                        over the sky (a town's dome, the moon) fitted per frame, averaged over 13
@@ -343,6 +349,10 @@ struct Auto {
     own: bool,
     /// `--sharpen` was given.
     sharpen_given: bool,
+    /// `--dust`, `--clear-dust` or `--no-dust` was given.
+    dust_given: bool,
+    /// `--lively` or `--no-lively` was given.
+    lively_given: bool,
 }
 
 impl Args {
@@ -851,6 +861,7 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
     let mut hold_blacks = true;
     let mut auto_brightness = false;
     let mut base_look = false;
+    let mut lively = false;
     let mut brightness: Vec<(usize, f64)> = Vec::new();
     let mut replace_frames: Vec<usize> = Vec::new();
     let mut resume = false;
@@ -864,7 +875,7 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
     let mut blend = 1usize;
     let mut stabilize = false;
     let mut hold_disc = false;
-    let mut dust = false;
+    let mut dust = lapsewerk_studio::Dust::Off;
     let mut keep_light = None;
     let mut tolerance = 1.0f32;
     let mut hdr: Option<lapsewerk_core::hdr::Signal> = None;
@@ -1210,6 +1221,10 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
                 render_only(a)?;
                 base_look = true;
             }
+            "--lively" | "--no-lively" => {
+                render_only(a)?;
+                lively = a == "--lively";
+            }
             "--no-space-check" => {
                 render_only(a)?;
                 space_check = false;
@@ -1315,9 +1330,13 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
                 render_only(a)?;
                 hold_disc = true;
             }
-            "--dust" => {
+            "--dust" | "--clear-dust" | "--no-dust" => {
                 render_only(a)?;
-                dust = true;
+                dust = match a.as_str() {
+                    "--dust" => lapsewerk_studio::Dust::All,
+                    "--clear-dust" => lapsewerk_studio::Dust::Clear,
+                    _ => lapsewerk_studio::Dust::Off,
+                };
             }
             "--blend" => {
                 render_only(a)?;
@@ -1423,6 +1442,9 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
         if let Some(signal) = hdr {
             if transfer_given {
                 return Err("--hdr sets the transfer itself; leave out --transfer".into());
+            }
+            if lively {
+                return Err("--lively is made for SDR; leave it out with --hdr".into());
             }
             let most = signal.max_headroom_ev().min(5.0);
             let ev = hdr_peak.unwrap_or(match signal {
@@ -1577,7 +1599,9 @@ fn parse(args: &[String], render: bool) -> Result<Args, String> {
             keep_light,
             hold_blacks,
             auto_brightness,
-            base_look,
+            // (It is made on the base look, and for the same frames.)
+            base_look: base_look || lively,
+            lively,
             brightness,
             stabilize,
             hold_disc,
@@ -2535,7 +2559,8 @@ fn run(args: &Args, film: Option<&mut film::FilmRun>) -> Result<(), String> {
             args.frame_name.as_deref().filter(|_| k == 0),
         )
         .and_then(|()| {
-            if r.resume {
+            // (What the automatic chooses is known only once the series is measured: compared then.)
+            if r.resume && args.auto.is_none() {
                 lapsewerk_video::frames::resume_preflight(
                     &r.out,
                     r.frame_format,
@@ -2913,6 +2938,12 @@ fn run(args: &Args, film: Option<&mut film::FilmRun>) -> Result<(), String> {
             for line in choose_for(&mut r, &c, auto, edited) {
                 println!("auto:          {line}");
             }
+            if !auto.dust_given {
+                r.dust = lapsewerk_studio::auto::DUST;
+            }
+            if !auto.lively_given {
+                r.lively = lapsewerk_studio::auto::LIVELY && r.base_look && !r.video.transfer.is_hdr();
+            }
             if !r.replace_outliers {
                 r.repair
                     .replace
@@ -2936,7 +2967,7 @@ fn run(args: &Args, film: Option<&mut film::FilmRun>) -> Result<(), String> {
                     "base look:     left out: keyframe(s) {} (from 1) are edited (here, in LightCraft or another raw editor), their look is used as it is",
                     lapsewerk_studio::frames_said(&edited)
                 );
-                r.base_look = false;
+                (r.base_look, r.lively) = (false, false);
             } else {
                 // Said when it acts too: a delivery's log tells what made the look.
                 let look: Vec<String> = lapsewerk_studio::BASE_LOOK
@@ -2976,6 +3007,19 @@ fn run(args: &Args, film: Option<&mut film::FilmRun>) -> Result<(), String> {
             &console,
             &args.folder,
         )?;
+        if args.auto.is_some()
+            && r.dust == lapsewerk_studio::Dust::Clear
+            && let Some(n) = c.dust.as_ref().map(|m| m.spots.len()).filter(|n| *n > 0)
+        {
+            println!(
+                "auto:          {n} dust spot(s) removed, plain to see at the same place in every photo (--no-dust leaves them in)"
+            );
+        }
+        if args.auto.is_some() && c.lively.is_some() {
+            println!(
+                "auto:          lively look: contrast and colour by the light of the scene (--no-lively leaves the natural look)"
+            );
+        }
         // The check pass's time beside the measuring's (on a long series it is most of it).
         if let Some((check, _)) = &c.second {
             println!(

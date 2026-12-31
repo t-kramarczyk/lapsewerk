@@ -67,6 +67,10 @@ pub struct Finish {
     /// 0.3: a dawn shown bright keeps some detail, the night lights stay clean).
     pub sharpen_fade: bool,
     pub dust: bool,
+    /// Only the dust that is plain to see (`dust` off): the one-click video's choice.
+    pub dust_clear: bool,
+    /// Depth and colour by the light of the scene ([`lapsewerk_studio::look`]), while no keyframe is edited.
+    pub lively: bool,
     pub smooth_motion: bool,
     /// In-between frames along the motion (0: none).
     pub tween: usize,
@@ -103,6 +107,17 @@ pub struct Finish {
 }
 
 impl Finish {
+    /// The sensor dust taken out.
+    #[must_use]
+    pub fn dust_removed(&self) -> lapsewerk_studio::Dust {
+        use lapsewerk_studio::Dust;
+        match (self.dust, self.dust_clear) {
+            (true, _) => Dust::All,
+            (false, true) => Dust::Clear,
+            (false, false) => Dust::Off,
+        }
+    }
+
     /// The choices as the render takes them: with the sun or the moon held still, those that need land and
     /// stars to keep their place are off (they stay chosen, for when it is turned off again).
     #[must_use]
@@ -160,6 +175,8 @@ impl Default for Finish {
             sharpen_amount: SHARPEN_DEFAULT,
             sharpen_fade: false,
             dust: false,
+            dust_clear: false,
+            lively: false,
             smooth_motion: false,
             tween: 0,
             denoise: false,
@@ -665,7 +682,7 @@ pub struct ProjectState {
     pub corrected: Option<Arc<Corrected>>,
     /// The finishing options the corrections were made with.
     pub corrected_with: Option<Finish>,
-    /// Sensor dust spots found while its removal was off, once per opening (`None`: not looked
+    /// Sensor dust spots plain to see found while its removal was off, once per opening (`None`: not looked
     /// for yet): looked for with the first corrections only, not again at every change of step 4.
     pub dust_known: Option<usize>,
     pub video_version: u64,
@@ -1093,6 +1110,12 @@ impl ProjectState {
         self.sidecar_keyframes.iter().all(|k| self.edits_nothing(*k))
     }
 
+    /// Whether the frames get the lively look: chosen, no keyframe edited by hand, and no HDR (made for SDR).
+    #[must_use]
+    pub fn lively(&self) -> bool {
+        self.finish.lively && self.base_look() && !self.hdr
+    }
+
     /// Keyframes edited by hand (in the app, LightCraft or another raw editor), not left automatic.
     #[must_use]
     pub fn edited_keyframes(&self) -> usize {
@@ -1256,9 +1279,14 @@ impl ProjectState {
             brightness: self.brightness_points(),
             auto_brightness: self.auto_brightness(),
             base_look: self.base_look(),
+            lively: self.lively(),
             stabilize: f.stabilize,
             hold_disc: f.hold_disc,
-            dust: f.dust && !preview,
+            dust: if preview {
+                lapsewerk_studio::Dust::Off
+            } else {
+                f.dust_removed()
+            },
             blend: if f.smooth_motion { 3 } else { 1 },
             denoise: f.denoise.then_some(lapsewerk_core::temporal::DenoiseParams {
                 radius: if f.denoise_stars { 3 } else { 2 },
@@ -1389,6 +1417,13 @@ impl ProjectState {
             .views((args.video.width, args.video.height), args.position, size)
     }
 
+    /// Dust plain to see that stays in: how many spots.
+    #[must_use]
+    pub fn dust_left(&self) -> Option<usize> {
+        self.dust_known
+            .filter(|n| *n > 0 && self.finish.dust_removed() == lapsewerk_studio::Dust::Off)
+    }
+
     #[must_use]
     pub fn measure_settings(&self) -> MeasureSettings {
         MeasureSettings {
@@ -1396,7 +1431,9 @@ impl ProjectState {
             reference: self.reference_rect(),
             stabilize: self.finish.in_use().stabilize,
             hold_disc: self.finish.hold_disc,
-            dust_hint: self.dust_known.is_none(),
+            // (Dust plain to see is looked for, and counted, when it is taken out.)
+            dust_hint: self.dust_known.is_none()
+                && self.finish.dust_removed() != lapsewerk_studio::Dust::Clear,
             ..Default::default()
         }
     }
@@ -1643,6 +1680,9 @@ impl ProjectState {
         if self.base_look() {
             put("--base-look", None);
         }
+        if self.lively() {
+            put("--lively", None);
+        }
         let shape = self.brightness_points();
         if !shape.is_empty() {
             let pts: Vec<String> = shape
@@ -1668,6 +1708,8 @@ impl ProjectState {
         }
         if f.dust {
             put("--dust", None);
+        } else if f.dust_clear {
+            put("--clear-dust", None);
         }
         if f.smooth_motion {
             put("--blend", Some("3".into()));
@@ -2070,7 +2112,7 @@ impl ProjectState {
             "step": self.step,
             "finish": {
                 "deflicker": f.deflicker, "smoothing": f.smoothing, "thorough": f.thorough, "keepLight": f.keep_light, "holdBlacks": f.hold_blacks, "autoBright": f.auto_bright, "lensVignette": f.lens_vignette, "wbSmooth": f.wb_smooth, "cameraProfile": f.camera_profile, "brightness": f.brightness,
-                "stabilize": f.stabilize, "holdDisc": f.hold_disc, "subpixel": f.subpixel, "sharpen": f.sharpen, "sharpenAmount": (f.sharpen_amount * 100.0).round() / 100.0, "sharpenFade": f.sharpen_fade, "dust": f.dust, "smoothMotion": f.smooth_motion, "tween": f.tween,
+                "stabilize": f.stabilize, "holdDisc": f.hold_disc, "subpixel": f.subpixel, "sharpen": f.sharpen, "sharpenAmount": (f.sharpen_amount * 100.0).round() / 100.0, "sharpenFade": f.sharpen_fade, "dust": f.dust, "dustClear": f.dust_clear, "lively": f.lively, "smoothMotion": f.smooth_motion, "tween": f.tween,
                 "denoise": f.denoise, "denoiseStars": f.denoise_stars, "lightPollution": f.light_pollution, "reduceStars": f.reduce_stars,
                 "trails": f.trails, "sky": f.sky, "reference": f.reference, "referenceLow": f.reference_low, "regional": f.regional,
                 "edge": f.edge, "replaceOutliers": f.replace_outliers, "replaceMarked": f.replace_marked,
@@ -2233,6 +2275,8 @@ impl ProjectState {
                 .unwrap_or(SHARPEN_DEFAULT);
             d.sharpen_fade = flag(f, "sharpenFade").unwrap_or(false);
             d.dust = flag(f, "dust").unwrap_or(false);
+            d.dust_clear = flag(f, "dustClear").unwrap_or(false);
+            d.lively = flag(f, "lively").unwrap_or(false);
             d.smooth_motion = flag(f, "smoothMotion").unwrap_or(false);
             d.tween = f
                 .get("tween")
@@ -2880,7 +2924,7 @@ impl App {
             dust_known: std::fs::read_to_string(folder.join(lapsewerk_studio::cache::CORRECTIONS_FILE))
                 .ok()
                 .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                .and_then(|v| v.get("dustSeen")?.as_u64())
+                .and_then(|v| v.get(lapsewerk_studio::cache::DUST_SEEN)?.as_u64())
                 .map(|n| n as usize),
             video_version: 0,
             step: 1,
@@ -3539,7 +3583,7 @@ impl App {
             (args.video.width, args.video.height) = if upright { (540, 960) } else { (960, 540) };
             args.video.codec = Codec::Hevc;
             args.video.transfer = Transfer::Srgb;
-            args.dust = false;
+            args.dust = lapsewerk_studio::Dust::Off;
             args.overwrite = true;
         }
         let all: Vec<RenderArgs> = std::iter::once(args.clone())
@@ -4611,7 +4655,13 @@ impl App {
                     p.night = c.light != Light::Day;
                     p.night_through = c.light == Light::Night;
                     p.night_sky = c.dark_sky;
-                    if p.finish == Finish::default() && c.light != Light::Day {
+                    // (The one-click video's dust and look are chosen before.)
+                    let chosen_before = Finish {
+                        dust_clear: p.finish.dust_clear,
+                        lively: p.finish.lively,
+                        ..Finish::default()
+                    };
+                    if p.finish == chosen_before && c.light != Light::Day {
                         p.finish.keep_light = c.keep_light.map(|k| k as f32);
                         p.finish.sharpen = c.sharpen > 0.0;
                         p.finish.sharpen_fade = c.sharpen_night.is_some();
@@ -4622,7 +4672,10 @@ impl App {
                 p.stale = false;
                 // At step 2 the corrections too while dust has not been looked for: they look
                 // for it, so "Hints" can say it there (kept on disk, step 5 reuses them).
-                if p.step == 5 || (p.step == 2 && p.dust_known.is_none() && !p.finish.dust) {
+                // (The one-click video goes on to step 5 and has no hints to show before.)
+                if p.step == 5
+                    || (p.step == 2 && p.dust_known.is_none() && !p.finish.dust && self.auto.is_none())
+                {
                     self.start_correct();
                 }
             }
@@ -4743,9 +4796,12 @@ impl App {
                 }
                 let dust_note = p
                     .dust_known
-                    .filter(|n| *n > 0 && !p.finish.dust)
+                    .filter(|n| *n > 0 && p.finish.dust_removed() == lapsewerk_studio::Dust::Off)
                     .map(|n| crate::text::counted(t.dust_seen, n));
-                p.corrected = Some(Arc::from(c));
+                let c: Arc<Corrected> = Arc::from(c);
+                // The preview shows the lively look the corrections came with.
+                self.previews.set_video_looks(c.lively.as_deref());
+                p.corrected = Some(c);
                 p.stale = false;
                 said_after = dust_note;
                 p.video_version += 1;
@@ -4819,7 +4875,13 @@ impl App {
                 if !frames && beside.iter().any(|(_, new)| *new == path) {
                     p.out.clone_from(&path);
                 }
+                // The dust plain to see that was taken out: counted while it was looked for.
+                let dust = notes.iter().find_map(|n| lapsewerk_studio::dust::plain_in(n));
+                if p.finish.dust_clear && dust.is_some() {
+                    p.dust_known = dust;
+                }
                 if let Some(auto) = &mut self.auto {
+                    auto.dust = dust.filter(|_| p.finish.dust_removed() == lapsewerk_studio::Dust::Clear);
                     auto.renamed |= !beside.is_empty();
                     auto.done = Some(path.clone());
                 }
@@ -5333,9 +5395,27 @@ mod tests {
     }
 
     /// A folder of `n` unique copies of the test JPEG.
-    fn frames(name: &str, n: usize) -> PathBuf {
+    /// A folder's name of this test's own; what is in it goes when the test ends, passed or not.
+    fn scratch(name: &str) -> PathBuf {
+        struct Dirs(std::cell::RefCell<Vec<PathBuf>>);
+        impl Drop for Dirs {
+            fn drop(&mut self) {
+                for d in self.0.borrow().iter() {
+                    let _ = std::fs::remove_dir_all(d);
+                }
+            }
+        }
+        thread_local! {
+            static DIRS: Dirs = const { Dirs(std::cell::RefCell::new(Vec::new())) };
+        }
         let dir = std::env::temp_dir().join(format!("lapsewerk-app-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        DIRS.with(|d| d.0.borrow_mut().push(dir.clone()));
+        dir
+    }
+
+    fn frames(name: &str, n: usize) -> PathBuf {
+        let dir = scratch(name);
         std::fs::create_dir_all(&dir).unwrap();
         for i in 0..n {
             let mut bytes = include_bytes!("../../../crates/develop/tests/data/frame.jpg").to_vec();
@@ -5345,6 +5425,10 @@ mod tests {
         dir
     }
 
+    /// The size these tests make their videos in: what they show does not hang on it, and Full HD takes a
+    /// debug build many times as long.
+    const SMALL: (usize, usize) = (320, 180);
+
     /// Runs the app's frames headless until it is idle. A slow machine with a debug build takes
     /// minutes here; one that never gets there is told as such, not by what is missing later.
     fn settle(app: &mut App, ctx: &egui::Context) {
@@ -5352,9 +5436,16 @@ mod tests {
         let mut quiet = 0;
         while quiet < 3 {
             assert!(
-                started.elapsed().as_secs() < 900,
-                "the app is not done after 15 minutes"
+                started.elapsed().as_secs() < 600,
+                "the app is not done after 10 minutes: {:?} (step {:?})",
+                app.task.as_ref().map(|(_, t)| t.status()),
+                app.project.as_ref().map(|p| p.step)
             );
+            if let Some(p) = &mut app.project
+                && p.size.is_none()
+            {
+                p.size = Some(SMALL);
+            }
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -5452,7 +5543,7 @@ mod tests {
         let started = Instant::now();
         while lapsewerk_video::stale_partials(target).is_empty() {
             assert!(
-                started.elapsed().as_secs() < 900 && (app.task.is_some() || app.auto.is_some()),
+                started.elapsed().as_secs() < 600 && (app.task.is_some() || app.auto.is_some()),
                 "{:?}",
                 app.message.as_ref().map(|m| m.text.clone())
             );
@@ -5465,7 +5556,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_film_is_replaced_only_after_a_yes() {
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-yes-{}", std::process::id()));
+        let config = scratch("config-yes");
         let dir = frames("yes", 40);
         let ctx = egui::Context::default();
         let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
@@ -5512,8 +5603,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_one_click_video_keeps_files_that_appear_meanwhile() {
-        let config =
-            std::env::temp_dir().join(format!("lapsewerk-app-config-meanwhile-{}", std::process::id()));
+        let config = scratch("config-meanwhile");
         let dir = frames("meanwhile", 40);
         let ctx = egui::Context::default();
         let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
@@ -5564,7 +5654,7 @@ mod tests {
     /// Photos that cannot be opened end the one-click video with the reason, not in waiting for ever.
     #[test]
     fn the_one_click_video_ends_when_the_photos_do_not_open() {
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-noopen-{}", std::process::id()));
+        let config = scratch("config-noopen");
         let dir = frames("noopen", 0);
         for i in 0..6 {
             std::fs::write(
@@ -5587,7 +5677,7 @@ mod tests {
     /// A flash is replaced in the one-click video, said, and taken back by its button.
     #[test]
     fn the_one_click_video_replaces_a_flash_and_takes_it_back() {
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-flash-{}", std::process::id()));
+        let config = scratch("config-flash");
         let dir = frames("flash", 0);
         let (w, h) = (480usize, 320usize);
         for i in 0..30 {
@@ -5647,9 +5737,120 @@ mod tests {
         let _ = std::fs::remove_dir_all(&config);
     }
 
+    /// Dust plain to see is taken out in the one-click video, said, and left in by its button.
+    #[test]
+    fn the_one_click_video_removes_plain_dust_and_leaves_it_in_when_asked() {
+        let config = scratch("config-dust");
+        let dir = frames("dust", 0);
+        let (w, h) = (480usize, 320usize);
+        for i in 0..12u64 {
+            // A sky with clouds drifting over it, and two spots staying.
+            let rgb: Vec<u8> = (0..w * h * 3)
+                .map(|k| {
+                    let (x, y) = ((k / 3 % w) as f32, (k / 3 / w) as f32);
+                    let shift = i as f32 * 41.0;
+                    let v = 120.0
+                        + 30.0 * y / h as f32
+                        + 6.0 * ((x + shift) / 47.0).sin() * ((y + 0.6 * shift) / 31.0).cos();
+                    let spot = |sx: f32, sy: f32| {
+                        let d = (x - sx).hypot(y - sy) / 6.0;
+                        1.0 - 0.14 * (-2.0 * d * d).exp()
+                    };
+                    (v * spot(120.0, 90.0) * spot(330.0, 200.0)).round() as u8
+                })
+                .collect();
+            let path = dir.join(format!("f{i:03}.jpg"));
+            lapsewerk_video::picture::write_jpeg(&path, w, h, &rgb, None).unwrap();
+            let taken = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + 10 * i);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(taken)
+                .unwrap();
+        }
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.lang = Lang::De;
+        app.recent.intro_seen = true;
+        app.autopilot = Some(1);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        app.auto_video();
+        settle(&mut app, &ctx);
+        let t = Lang::De.t();
+        let said = |app: &App| {
+            crate::auto_ui::summary(app)
+                .into_iter()
+                .find(|(what, _)| *what == t.auto_dust)
+                .map(|(_, is)| is)
+        };
+        assert_eq!(said(&app).as_deref(), Some("2 Staubflecken entfernt"));
+        let p = app.project.as_ref().unwrap();
+        assert!(p.finish.dust_clear && !p.finish.dust);
+        assert_eq!(p.dust_left(), None);
+        let first = app.auto.as_ref().and_then(|a| a.done.clone()).unwrap();
+        click(&mut app, &ctx, t.auto_keep_dust);
+        settle(&mut app, &ctx);
+        let second = app.auto.as_ref().and_then(|a| a.done.clone()).unwrap();
+        assert_eq!(said(&app), None);
+        assert_eq!(app.project.as_ref().unwrap().dust_left(), Some(2));
+        assert_ne!(first, second);
+        assert!(first.exists() && second.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    /// The one-click video has the lively look, says so, and is made in the natural one by its button and back; a
+    /// photo edited by hand ends it.
+    #[test]
+    fn the_one_click_video_is_lively_and_natural_when_asked() {
+        let config = scratch("config-lively");
+        let dir = frames("lively", 6);
+        let ctx = egui::Context::default();
+        let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
+        app.lang = Lang::De;
+        app.recent.intro_seen = true;
+        app.autopilot = Some(1);
+        app.open_folder(&dir);
+        settle(&mut app, &ctx);
+        assert!(!app.project.as_ref().unwrap().lively(), "only when asked for");
+        app.auto_video();
+        settle(&mut app, &ctx);
+        let t = Lang::De.t();
+        let said = |app: &App| {
+            crate::auto_ui::summary(app)
+                .into_iter()
+                .find(|(what, _)| *what == t.auto_look)
+                .map(|(_, is)| is)
+        };
+        let made = |app: &App| app.auto.as_ref().and_then(|a| a.done.clone()).unwrap();
+        assert_eq!(said(&app).as_deref(), Some(t.auto_look_lively));
+        let p = app.project.as_ref().unwrap();
+        assert!(p.corrected.as_ref().is_some_and(|c| c.lively.is_some()));
+        assert!(p.render_args(false).lively);
+        let first = made(&app);
+        click(&mut app, &ctx, t.auto_natural);
+        settle(&mut app, &ctx);
+        assert_eq!(said(&app).as_deref(), Some(t.auto_look_base));
+        let p = app.project.as_ref().unwrap();
+        assert!(!p.render_args(false).lively);
+        assert_ne!(first, made(&app));
+        click(&mut app, &ctx, t.lively);
+        assert!(app.project.as_ref().unwrap().lively());
+        // (Edited by hand: the photo says how it looks.)
+        let p = app.project.as_mut().unwrap();
+        p.sidecar_keyframes = vec![0];
+        p.untouched.clear();
+        p.camera_only.clear();
+        assert!(!p.lively() && !p.render_args(false).lively);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
     #[test]
     fn two_series_are_put_together_to_one_film_by_clicks() {
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-film-{}", std::process::id()));
+        let config = scratch("config-film");
         let dir = frames("film", 12);
         let ctx = egui::Context::default();
         let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
@@ -5702,7 +5903,7 @@ mod tests {
     fn shooting_stars_are_chosen_and_put_together_by_clicks() {
         use lapsewerk_core::meteor::{Chance, Sorted};
         use lapsewerk_studio::meteors::{Found, Meteor};
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-met-{}", std::process::id()));
+        let config = scratch("config-met");
         let dir = frames("met", 12);
         let ctx = egui::Context::default();
         let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
@@ -5766,7 +5967,7 @@ mod tests {
 
     #[test]
     fn one_click_makes_the_video_and_never_replaces_an_earlier_one() {
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-auto-{}", std::process::id()));
+        let config = scratch("config-auto");
         let dir = frames("oneclick", 4);
         let before: Vec<Vec<u8>> = (0..4)
             .map(|i| std::fs::read(dir.join(format!("f{i:03}.jpg"))).unwrap())
@@ -5835,7 +6036,7 @@ mod tests {
 
     #[test]
     fn further_formats_are_added_by_clicks_and_made_in_one_go() {
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-also-{}", std::process::id()));
+        let config = scratch("config-also");
         let dir = frames("also", 4);
         let ctx = egui::Context::default();
         let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
@@ -5926,7 +6127,7 @@ mod tests {
     #[test]
     fn what_went_wrong_with_the_camera_leads_to_the_photo() {
         use lapsewerk_core::check::{Flaw, FlawKind};
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-flaw-{}", std::process::id()));
+        let config = scratch("config-flaw");
         let dir = frames("flaw", 12);
         let ctx = egui::Context::default();
         let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
@@ -5956,7 +6157,7 @@ mod tests {
 
     #[test]
     fn the_noise_reduction_follows_the_stars_as_chosen() {
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-stars-{}", std::process::id()));
+        let config = scratch("config-stars");
         let dir = frames("stars", 12);
         let ctx = egui::Context::default();
         let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
@@ -5976,7 +6177,7 @@ mod tests {
 
     #[test]
     fn motion_looked_for_later_is_measured_before_the_video_is_made() {
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-motion-{}", std::process::id()));
+        let config = scratch("config-motion");
         let dir = frames("motion", 12);
         let ctx = egui::Context::default();
         let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
@@ -6037,7 +6238,7 @@ mod tests {
 
     #[test]
     fn frames_without_the_whole_disc_are_left_out_by_a_click() {
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-disc-{}", std::process::id()));
+        let config = scratch("config-disc");
         let dir = frames("disc", 12);
         let ctx = egui::Context::default();
         let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
@@ -6081,7 +6282,7 @@ mod tests {
 
     #[test]
     fn the_new_finishing_choices_are_kept_and_reach_the_command_line() {
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-new-{}", std::process::id()));
+        let config = scratch("config-new");
         let dir = frames("new-choices", 12);
         let ctx = egui::Context::default();
         let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
@@ -6127,7 +6328,7 @@ mod tests {
 
     #[test]
     fn a_click_leads_to_the_photos_the_sky_mask_hint_names() {
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-sky-{}", std::process::id()));
+        let config = scratch("config-sky");
         let dir = frames("sky-hint", 12);
         let ctx = egui::Context::default();
         let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
@@ -6164,9 +6365,8 @@ mod tests {
 
     #[test]
     fn photos_of_another_shoot_are_offered_and_left_out_as_chosen() {
-        let config =
-            std::env::temp_dir().join(format!("lapsewerk-app-config-foreign-{}", std::process::id()));
-        let dir = std::env::temp_dir().join(format!("lapsewerk-app-foreign-{}", std::process::id()));
+        let config = scratch("config-foreign");
+        let dir = scratch("foreign");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // Twelve photos every 30 s; the sixth, by its number, from a night months before.
@@ -6388,9 +6588,8 @@ mod tests {
 
     #[test]
     fn a_project_from_before_foreign_photos_keeps_them_until_chosen() {
-        let config =
-            std::env::temp_dir().join(format!("lapsewerk-app-config-foreign-old-{}", std::process::id()));
-        let dir = std::env::temp_dir().join(format!("lapsewerk-app-foreign-old-{}", std::process::id()));
+        let config = scratch("config-foreign-old");
+        let dir = scratch("foreign-old");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let jpeg = include_bytes!("../../../crates/develop/tests/data/frame.jpg");
@@ -6458,7 +6657,7 @@ mod tests {
     fn brush_strokes_paint_and_undo_one_at_a_time() {
         use crate::masks_ui::Action;
         use lapsewerk_develop::masks::{self, Kind};
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-brush-{}", std::process::id()));
+        let config = scratch("config-brush");
         let dir = frames("brush", 3);
         let ctx = egui::Context::default();
         let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
@@ -6506,7 +6705,7 @@ mod tests {
 
     #[test]
     fn auto_and_the_white_balance_picker_are_one_step_each() {
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-auto-{}", std::process::id()));
+        let config = scratch("config-auto");
         let dir = frames("auto", 3);
         let ctx = egui::Context::default();
         let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
@@ -6543,7 +6742,7 @@ mod tests {
 
     #[test]
     fn the_command_line_gets_the_transfer_the_app_renders_with() {
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-tr-{}", std::process::id()));
+        let config = scratch("config-tr");
         let dir = frames("transfer", 3);
         let ctx = egui::Context::default();
         let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
@@ -6637,7 +6836,7 @@ mod tests {
     #[test]
     fn another_frame_rate_smooths_the_white_balance_over_two_seconds_of_it() {
         use lapsewerk_core::whitebalance::sigma_for_fps;
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-wbrate-{}", std::process::id()));
+        let config = scratch("config-wbrate");
         let n = 12;
         let dir = frames("wbrate", n);
         let paths: Vec<PathBuf> = (0..n).map(|i| dir.join(format!("f{i:03}.jpg"))).collect();
@@ -6693,7 +6892,7 @@ mod tests {
 
     #[test]
     fn a_copied_project_exports_into_the_copy() {
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-copy-{}", std::process::id()));
+        let config = scratch("config-copy");
         let dir = frames("copyproject", 3);
         let ctx = egui::Context::default();
         let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
@@ -6737,7 +6936,7 @@ mod tests {
 
     #[test]
     fn a_keyframe_saved_in_lightcraft_is_taken_over() {
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-lc-{}", std::process::id()));
+        let config = scratch("config-lc");
         let dir = frames("lightcraft", 4);
         let ctx = egui::Context::default();
         let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));
@@ -6784,7 +6983,7 @@ mod tests {
 
     #[test]
     fn keyframes_saved_outside_together_are_all_taken_over() {
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-all-{}", std::process::id()));
+        let config = scratch("config-all");
         let dir = frames("allkeyframes", 4);
         let paths: Vec<PathBuf> = (0..4).map(|i| dir.join(format!("f{i:03}.jpg"))).collect();
         {
@@ -6833,7 +7032,7 @@ mod tests {
     #[test]
     fn a_keyframe_saved_outside_before_the_first_look_is_taken_over() {
         // Saved while the app measured (it does not look then): the first look reads it anyway.
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-early-{}", std::process::id()));
+        let config = scratch("config-early");
         let dir = frames("earlysave", 4);
         let paths: Vec<PathBuf> = (0..4).map(|i| dir.join(format!("f{i:03}.jpg"))).collect();
         {
@@ -6870,7 +7069,7 @@ mod tests {
 
     #[test]
     fn a_project_goes_from_the_photos_to_the_preview() {
-        let config = std::env::temp_dir().join(format!("lapsewerk-app-config-{}", std::process::id()));
+        let config = scratch("config");
         let dir = frames("flow", 6);
         let ctx = egui::Context::default();
         let mut app = App::with_recent(&ctx, Recent::load_at(Some(config.clone())));

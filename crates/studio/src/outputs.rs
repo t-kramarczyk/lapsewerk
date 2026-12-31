@@ -299,17 +299,22 @@ pub fn corrected_for(
         r.video.width, r.video.height, r.position.0, r.position.1
     ));
     crate::note_upscale(seq, &r, rep);
-    let dust = if !r.dust {
+    let dust = if r.dust == crate::Dust::Off {
         None
-    } else if (r.video.width, r.video.height) == (c.render.video.width, c.render.video.height) {
+    } else if r.dust == c.render.dust
+        && (r.video.width, r.video.height) == (c.render.video.width, c.render.video.height)
+    {
         c.dust.clone()
     } else {
         crate::dust::find(
             seq,
-            &own,
+            &c.lively
+                .as_ref()
+                .map_or_else(|| own.clone(), |l| l.on(own.clone())),
             &c.offsets,
             r.jobs,
             (r.video.width, r.video.height),
+            r.dust,
             rep,
         )?
     };

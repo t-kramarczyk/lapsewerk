@@ -808,6 +808,8 @@ pub fn edited_keyframes_in(seq: &Sequence, folder: &Path) -> Vec<usize> {
         Ok(Some(p)) => p.app.as_ref().map(untouched_in).unwrap_or_default(),
         _ => Vec::new(),
     };
+    // One changed since is edited (with the files left as they are, the project file still lists it).
+    untouched.retain(|(f, print)| print.is_empty() || *print == sidecar_print(seq, *f));
     with_marked(seq, &mut untouched);
     // A sidecar holding only the camera's white balance ("as shot", as raw editors write it for a photo
     // nobody edited) edits nothing.
@@ -966,10 +968,61 @@ fn same_numbers(a: &str, b: &str) -> bool {
 /// The corrections kept beside the photos.
 pub const CORRECTIONS_FILE: &str = ".lapsewerk-corrections.json";
 
+/// The lively look of every frame, kept beside them.
+pub const LOOK_FILE: &str = ".lapsewerk-look.json";
+
+/// [`crate::look::fit`], or what it found before for the same corrections.
+#[allow(clippy::too_many_arguments)]
+fn lively_cached(
+    seq: &mut Sequence,
+    plan: &DevelopPlan,
+    framed: &DevelopPlan,
+    a: &Analysis,
+    opts: &MeasureSettings,
+    c: &crate::Corrected,
+    rep: &dyn Reporter,
+    folder: &Path,
+) -> Result<crate::look::Lively, String> {
+    let r = &c.render;
+    let key = lapsewerk_video::frames::fingerprint(&format!(
+        "{} {} {} {} {:.4} {}",
+        env!("CARGO_PKG_VERSION"),
+        key(seq, plan, opts),
+        corrections_check(&c.offsets, &c.brightening, c.size),
+        r.hold_blacks,
+        r.video.width as f64 / r.video.height.max(1) as f64,
+        if seq.camera_profile().is_some() {
+            profile_text(seq)
+        } else {
+            String::new()
+        }
+    ));
+    let path = folder.join(LOOK_FILE);
+    let kept = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(|v| v.get("key").and_then(Value::as_str) == Some(key.as_str()))
+        .and_then(|v| crate::look::Lively::from_json(v.get("look")?, seq.len()));
+    if let Some(l) = kept {
+        rep.note("lively look:   as worked out before");
+        return Ok(l);
+    }
+    let l = crate::look::fit(seq, framed, c, &a.scene, rep)?;
+    let tmp = folder.join(format!("{LOOK_FILE}.{}.tmp", std::process::id()));
+    let text = json!({ "key": key, "look": l.to_json() }).to_string();
+    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(l)
+}
+
+/// In it: how many dust spots plain to see were found ("dustSeen", up to 0.4.7, counted every spot).
+pub const DUST_SEEN: &str = "dustClear";
+
 /// [`crate::correct`], or the corrections kept in `folder` when they were worked out from the same
 /// photos, keyframes and measuring settings with the same deflicker, passes, day to night and hand
-/// curve (they are all the offsets depend on). With dust, regional deflicker or a verification
-/// asked for, always worked out anew.
+/// curve (they are all the offsets depend on). With all dust, regional deflicker or a verification
+/// asked for, always worked out anew; dust plain to see is looked for with the corrections kept.
 ///
 /// # Errors
 /// As [`crate::correct`].
@@ -982,8 +1035,50 @@ pub fn correct_cached(
     rep: &dyn Reporter,
     folder: &Path,
 ) -> Result<crate::Corrected, String> {
-    if render.dust || render.regional.is_some() || render.verify {
+    if render.dust == crate::Dust::All || render.regional.is_some() || render.verify {
         return crate::correct(seq, plan, a, opts, render, rep);
+    }
+    if render.lively && render.base_look {
+        // What the look is made for is the usual one's corrections; then the dust, in the frames with it.
+        let without = crate::RenderArgs {
+            lively: false,
+            dust: crate::Dust::Off,
+            ..render.clone()
+        };
+        let quiet = MeasureSettings {
+            dust_hint: opts.dust_hint && render.dust == crate::Dust::Off,
+            ..*opts
+        };
+        let mut c = correct_cached(seq, plan, a, &quiet, &without, rep, folder)?;
+        (c.render.lively, c.render.dust) = (true, render.dust);
+        let framed = crate::framed_plan(seq, plan, true, (c.render.video.width, c.render.video.height));
+        c.lively = Some(std::sync::Arc::new(lively_cached(
+            seq, plan, &framed, a, opts, &c, rep, folder,
+        )?));
+        crate::find_dust(seq, &framed, &mut c, rep)?;
+        if c.render.dust != crate::Dust::Off {
+            c.dust_seen = c.dust.as_ref().map(|m| m.spots.len());
+        }
+        return Ok(c);
+    }
+    if render.dust == crate::Dust::Clear {
+        let without = crate::RenderArgs {
+            dust: crate::Dust::Off,
+            ..render.clone()
+        };
+        let quiet = MeasureSettings {
+            dust_hint: false,
+            ..*opts
+        };
+        let mut c = correct_cached(seq, plan, a, &quiet, &without, rep, folder)?;
+        c.render.dust = render.dust;
+        let r = &c.render;
+        let video = (r.video.width, r.video.height);
+        // The plan as the corrections render it.
+        let looked = crate::framed_plan(seq, plan, r.base_look, video);
+        c.dust = crate::dust::find(seq, &looked, &c.offsets, r.jobs, video, r.dust, rep)?;
+        c.dust_seen = c.dust.as_ref().map(|m| m.spots.len());
+        return Ok(c);
     }
     let key = format!(
         "{} {:?} {} {:?} {:?}{}{}{} {:.4}{}",
@@ -1063,7 +1158,7 @@ pub fn correct_cached(
         // Dust found while its removal was off, kept with the corrections (the app says it);
         // not looked for when they were worked out (the command line, before): looked for now
         // and kept, so a hit says it as a fresh run would.
-        let mut dust_seen = v.get("dustSeen").and_then(Value::as_u64).map(|n| n as usize);
+        let mut dust_seen = v.get(DUST_SEEN).and_then(Value::as_u64).map(|n| n as usize);
         if dust_seen.is_none() && opts.dust_hint {
             // The plan as the corrections render it (base look, crop fitted), or the count differs.
             let looked = crate::framed_plan(seq, plan, r.base_look, (r.video.width, r.video.height));
@@ -1071,7 +1166,7 @@ pub fn correct_cached(
             if let Some(n) = dust_seen {
                 let mut kept = v.clone();
                 if let Some(o) = kept.as_object_mut() {
-                    o.insert("dustSeen".to_owned(), json!(n));
+                    o.insert(DUST_SEEN.to_owned(), json!(n));
                 }
                 let tmp = folder.join(format!("{CORRECTIONS_FILE}.{}.tmp", std::process::id()));
                 if std::fs::write(&tmp, kept.to_string()).is_ok() && std::fs::rename(&tmp, &path).is_err() {
@@ -1088,6 +1183,7 @@ pub fn correct_cached(
             verified_seen: None,
             dust: None,
             dust_seen,
+            lively: None,
             sky_moving,
             size,
             render: r,
@@ -1106,7 +1202,7 @@ pub fn correct_cached(
         "size": [c.size.0, c.size.1],
         "check": corrections_check(&c.offsets, &c.brightening, c.size),
         "lift": c.render.brightness.iter().map(|(f, b)| json!([f, b])).collect::<Vec<_>>(),
-        "dustSeen": c.dust_seen,
+        DUST_SEEN: c.dust_seen,
         "autoBright": auto_bright,
     });
     let tmp = folder.join(format!("{CORRECTIONS_FILE}.{}.tmp", std::process::id()));

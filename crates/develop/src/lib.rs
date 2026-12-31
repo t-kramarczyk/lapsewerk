@@ -1698,6 +1698,7 @@ impl Sequence {
             bases,
             curves,
             look: Vec::new(),
+            frame_looks: Arc::default(),
             crop_fit: None,
             wb: None,
         })
@@ -1889,6 +1890,16 @@ impl Sequence {
             (Some(m), None) => Some(Arc::new(m)),
             (None, own) => own,
         }
+    }
+
+    /// The sky of `frame` as a sky mask uses it, in the picture turned as `plan` shows it: values 0..255 (255
+    /// sky), row by row on a square grid over the frame. `None` when none is found.
+    pub fn sky_grid(
+        &mut self,
+        plan: &DevelopPlan,
+        frame: usize,
+    ) -> Option<Arc<lapsewerk_core::skymask::SkyMatte>> {
+        self.sky_matte(frame, plan.settings(frame, 0.0).orientation)
     }
 
     /// How the sky of `frame` is made up ([`Self::sky_matte`]): the samples that count, how calm the camera is there,
@@ -2450,6 +2461,15 @@ fn smooth_wb_curves(
     Some(report)
 }
 
+/// What a look adds to one frame ([`DevelopPlan::with_frame_looks`]).
+#[derive(Debug, Clone, Default)]
+pub struct FrameLook {
+    /// Control values added (control id, value).
+    pub values: Vec<(String, f64)>,
+    /// Masks added ([`masks::look_mask`]).
+    pub masks: Vec<Mask>,
+}
+
 /// Every frame's develop settings, from [`Sequence::plan`].
 #[derive(Debug, Clone)]
 pub struct DevelopPlan {
@@ -2459,6 +2479,8 @@ pub struct DevelopPlan {
     curves: Curves,
     /// Control values added to every frame ([`DevelopPlan::with_look`]).
     look: Vec<(String, f64)>,
+    /// A look of its own for every frame ([`DevelopPlan::with_frame_looks`]); empty: none.
+    frame_looks: Arc<Vec<FrameLook>>,
     /// The video's aspect and the photos' size as shown ([`DevelopPlan::with_crop_fit`]).
     crop_fit: Option<(f64, (f64, f64))>,
     /// What the white balance smoothing did ([`Sequence::set_wb_smooth`]); `None`: nothing.
@@ -2484,6 +2506,22 @@ impl DevelopPlan {
     pub fn with_look(mut self, look: &[(&str, f64)]) -> Self {
         self.look = look.iter().map(|(id, v)| ((*id).to_string(), *v)).collect();
         self
+    }
+
+    /// The plan with a look of its own on every frame (by frame; frames past the end get none), on top of
+    /// everything else.
+    #[must_use]
+    pub fn with_frame_looks(mut self, looks: Arc<Vec<FrameLook>>) -> Self {
+        self.frame_looks = looks;
+        self
+    }
+
+    /// The plan without what [`Self::with_frame_looks`] added.
+    #[must_use]
+    pub fn without_frame_looks(&self) -> Self {
+        let mut own = self.clone();
+        own.frame_looks = Arc::default();
+        own
     }
 
     /// The plan framed for a video of `aspect` (width / height) as established time-lapse tools frame a cropped
@@ -2546,6 +2584,14 @@ impl DevelopPlan {
             if let Some(now) = controls::get(&d, id) {
                 controls::set(&mut d, id, now + v);
             }
+        }
+        if let Some(own) = self.frame_looks.get(frame) {
+            for (id, v) in &own.values {
+                if let Some(now) = controls::get(&d, id) {
+                    controls::set(&mut d, id, now + v);
+                }
+            }
+            d.masks.extend(own.masks.iter().cloned());
         }
         if let Some((aspect, (w, h))) = self.crop_fit {
             let (w, h) = if d.orientation.swaps_axes() {
@@ -3784,11 +3830,30 @@ mod tests {
         assert_eq!(no_binning_below(1700, 7008), 1700);
     }
 
-    /// A folder of `n` copies of a small JPEG, unique to `name` and this process.
-    fn frames(name: &str, n: usize) -> Vec<PathBuf> {
+    /// An empty folder unique to `name` and this process; it goes with the test that asked for it, also when
+    /// that fails.
+    fn scratch(name: &str) -> PathBuf {
+        struct Dirs(std::cell::RefCell<Vec<PathBuf>>);
+        impl Drop for Dirs {
+            fn drop(&mut self) {
+                for d in self.0.borrow().iter() {
+                    let _ = std::fs::remove_dir_all(d);
+                }
+            }
+        }
+        thread_local! {
+            static DIRS: Dirs = const { Dirs(std::cell::RefCell::new(Vec::new())) };
+        }
         let dir = std::env::temp_dir().join(format!("lapsewerk-develop-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        DIRS.with(|d| d.0.borrow_mut().push(dir.clone()));
+        dir
+    }
+
+    /// A folder of `n` copies of a small JPEG, unique to `name` and this process.
+    fn frames(name: &str, n: usize) -> Vec<PathBuf> {
+        let dir = scratch(name);
         (0..n)
             .map(|i| {
                 let p = dir.join(format!("f{i:03}.jpg"));
@@ -4281,9 +4346,7 @@ mod tests {
     /// a bank of cloud that is as dark as the land in every eighth frame.
     fn panorama(name: &str, n: usize, at: impl Fn(usize) -> usize) -> Vec<PathBuf> {
         use lightcraft_codecs::*;
-        let dir = std::env::temp_dir().join(format!("lapsewerk-develop-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = scratch(name);
         let (w, h) = (192usize, 128usize);
         (0..n)
             .map(|i| {
@@ -4677,6 +4740,7 @@ mod tests {
             bases: Vec::new(),
             curves: c25.clone(),
             look: Vec::new(),
+            frame_looks: Arc::default(),
             crop_fit: None,
             wb,
         };
@@ -4930,6 +4994,7 @@ mod tests {
             bases: vec![(0, DevelopSettings::default())],
             curves: Curves::default(),
             look: Vec::new(),
+            frame_looks: Arc::default(),
             crop_fit: None,
             wb: None,
         }

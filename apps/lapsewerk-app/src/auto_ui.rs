@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, CornerRadius, RichText};
 
-use crate::app::{App, ProjectState, STEPS, TaskKind};
+use crate::app::{App, Finish, ProjectState, STEPS, TaskKind};
 use crate::theme;
 
 /// A one-click video.
@@ -19,6 +19,8 @@ pub struct Auto {
     odd_seen: bool,
     /// An earlier video lay there: this one got another name.
     pub renamed: bool,
+    /// The dust spots taken out as plain to see.
+    pub dust: Option<usize>,
     /// The finished video.
     pub done: Option<PathBuf>,
 }
@@ -57,6 +59,11 @@ impl App {
         if p.seq.is_none() {
             self.auto = None;
             return;
+        }
+        // Dust anyone would see is taken out, unless the options were changed already.
+        if !auto.own && !auto.ends_seen && p.finish == Finish::default() {
+            p.finish.dust_clear = lapsewerk_studio::auto::DUST == lapsewerk_studio::Dust::Clear;
+            p.finish.lively = lapsewerk_studio::auto::LIVELY && p.base_look();
         }
         // Test shots at the ends, as the hint of step 1 offers to leave them out.
         if !auto.own && !std::mem::replace(&mut auto.ends_seen, true) {
@@ -310,8 +317,13 @@ pub(crate) fn summary(app: &App) -> Vec<(&'static str, String)> {
             t.auto_replaced_which.replace("{n}", &frame_list(&replaced)),
         ));
     }
+    if let Some(n) = auto.dust {
+        all.push((t.auto_dust, crate::text::counted(t.auto_dust_gone, n)));
+    }
     if p.edited_keyframes() > 0 {
         all.push((t.auto_look, t.auto_look_yours.to_owned()));
+    } else if p.lively() {
+        all.push((t.auto_look, t.auto_look_lively.to_owned()));
     } else if p.base_look() {
         all.push((t.auto_look, t.auto_look_base.to_owned()));
     }
@@ -377,7 +389,8 @@ fn finished(app: &mut App, ui: &mut egui::Ui) {
     });
     ui.add_space(16.0);
     let lines = summary(app);
-    let (mut hints, mut keep) = (false, false);
+    let (mut hints, mut keep, mut keep_dust, mut other_look) = (false, false, false, false);
+    let dust_gone = app.auto.as_ref().is_some_and(|a| a.dust.is_some());
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width().min(760.0));
         ui.vertical(|ui| {
@@ -398,12 +411,33 @@ fn finished(app: &mut App, ui: &mut egui::Ui) {
                 ui.add_space(4.0);
             }
             let Some(p) = &app.project else { return };
-            if !p.repair().replace.is_empty() {
+            let replaced = !p.repair().replace.is_empty();
+            // (Photos edited by hand say themselves how the video looks.)
+            let look = p.base_look() && !p.hdr;
+            if replaced || dust_gone || look {
                 ui.add_space(4.0);
-                keep = ui
-                    .add(theme::secondary(t.auto_keep_photos))
-                    .on_hover_text(t.auto_keep_photos_tip)
-                    .clicked();
+                ui.horizontal_wrapped(|ui| {
+                    if look {
+                        let (words, tip) = if p.lively() {
+                            (t.auto_natural, t.auto_natural_tip)
+                        } else {
+                            (t.lively, t.auto_lively_tip)
+                        };
+                        other_look = ui.add(theme::secondary(words)).on_hover_text(tip).clicked();
+                    }
+                    if replaced {
+                        keep = ui
+                            .add(theme::secondary(t.auto_keep_photos))
+                            .on_hover_text(t.auto_keep_photos_tip)
+                            .clicked();
+                    }
+                    if dust_gone {
+                        keep_dust = ui
+                            .add(theme::secondary(t.auto_keep_dust))
+                            .on_hover_text(t.auto_keep_dust_tip)
+                            .clicked();
+                    }
+                });
             }
             if p.video_seconds() < SHORT {
                 ui.add_space(8.0);
@@ -416,7 +450,7 @@ fn finished(app: &mut App, ui: &mut egui::Ui) {
                 .quality
                 .as_ref()
                 .is_some_and(|q| q.outliers.iter().any(|f| !p.repair().replace.contains(f)));
-            if !p.flaws.is_empty() || odd_left || (!p.finish.dust && p.dust_known.is_some_and(|n| n > 0)) {
+            if !p.flaws.is_empty() || odd_left || p.dust_left().is_some() {
                 ui.add_space(8.0);
                 ui.add(egui::Label::new(RichText::new(t.auto_hints).color(theme::WARN)).wrap());
                 ui.add_space(4.0);
@@ -428,10 +462,16 @@ fn finished(app: &mut App, ui: &mut egui::Ui) {
         app.auto = None;
         app.go(2);
     }
-    if keep {
+    if keep || keep_dust || other_look {
         if let Some(p) = &mut app.project {
-            p.finish.replace_outliers = false;
-            p.finish.replace_marked.clear();
+            if keep {
+                p.finish.replace_outliers = false;
+                p.finish.replace_marked.clear();
+            } else if keep_dust {
+                p.finish.dust_clear = false;
+            } else {
+                p.finish.lively = !p.finish.lively;
+            }
         }
         app.auto_video();
     }
