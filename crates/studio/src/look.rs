@@ -641,7 +641,7 @@ fn off_line(v: &[Option<f64>], i: usize) -> Option<f64> {
         }
     }
     let det = s0 * s2 - s1 * s1;
-    (det.abs() >= 1e-9).then(|| own - (t0 * s2 - s1 * t1) / det)
+    (det.abs() >= 1e-9).then_some(own - (t0 * s2 - s1 * t1) / det)
 }
 
 /// What the values have in common: their middle, less what it could be by chance.

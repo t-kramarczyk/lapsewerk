@@ -391,7 +391,7 @@ fn look(frames: &[Luma], s: &Spot, w: usize, h: usize) -> Option<Look> {
         let (s, n) = of
             .filter_map(|at| darker.get(at).copied().flatten())
             .fold((0.0f32, 0.0f32), |(s, n), v| (s + v, n + 1.0));
-        (n > 0.0).then(|| s / n)
+        (n > 0.0).then_some(s / n)
     };
     let depth = mean(&mut disc.iter().filter(|a| a.4 <= middle).map(|a| a.0))?;
     if depth <= 0.0 {
